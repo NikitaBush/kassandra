@@ -2,6 +2,7 @@
 import logging
 import re
 import threading
+from datetime import date
 
 import agent_ui
 import ask
@@ -13,6 +14,7 @@ import mcp_client
 import onboarding
 import payments
 import ratelimit
+import report
 import section
 import tg
 
@@ -280,6 +282,27 @@ def bill(message: dict, args: str) -> None:
         return
     if _is_group(message):
         _reply(message, answer)
+
+
+@command("report")
+def report_cmd(message: dict, args: str) -> None:
+    """/report [ГГГГ-ММ] — итоги месяца тренеру в личку. Только чтение из БД."""
+    sec = _coach_section(message, "report", "Итоги месяца может запросить только тренер секции.")
+    if sec is None:
+        return
+    month = args.split()[0] if args.strip() else date.today().strftime("%Y-%m")
+    if not billing.MONTH_RE.match(month):
+        _reply(message, "Месяц — в формате ГГГГ-ММ, например /report 2026-12")
+        return
+    try:
+        tg.send(sec["owner_tg_id"], report.month_text(sec["id"], month))
+    except tg.TelegramError as e:
+        log.info("Личка тренеру недоступна: %s", e)
+        _reply(message, f"Не могу написать вам в личку. Откройте https://t.me/{BOT_USERNAME}, "
+                        f"нажмите «Старт» и повторите /report.")
+        return
+    if _is_group(message):
+        _reply(message, "Итоги — у вас в личке.")
 
 
 @command("agent")

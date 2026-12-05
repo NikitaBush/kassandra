@@ -261,6 +261,8 @@ def describe(row) -> str:
         return autopay_text(k["bill_id"])
     if row["kind"] == "absence":
         return "Пропуск ждёт вашего подтверждения: " + ", ".join(f"{d}" for _, d, _ in k.get("records", []))
+    if row["kind"] == "guardian":
+        return k.get("text", "Новый родитель ждёт подтверждения")
     if row["kind"] == "cancel":
         return "Отмена занятия ждёт подтверждения: " + ", ".join(k.get("cancel_days", []))
     if row["kind"] == "collection":

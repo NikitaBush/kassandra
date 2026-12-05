@@ -27,3 +27,5 @@ jobs:
       - run: python tests/test_shop.py
       - run: python tests/test_ask.py
       - run: python tests/test_fixes.py
+      - run: python tests/test_report.py
+      - run: python tests/test_invite.py

@@ -14,6 +14,7 @@ import fmt
 import mcp_client
 import payments
 import payments_ui
+import report
 import tg
 
 log = logging.getLogger(__name__)
@@ -213,6 +214,22 @@ def scan_once(now: datetime | None = None) -> int:
         for pid, created in agent.propose_reminders(sec["id"], manual=False, now=now):
             if created and send_proposal(pid):
                 n += 1
+    send_month_reports(now)
+    return n
+
+
+def send_month_reports(now: datetime | None = None) -> int:
+    """1-го числа с 10:00 — итоги прошлого месяца каждому тренеру, один раз (отметка в kv). → сколько."""
+    now = now or datetime.now()
+    n = 0
+    for sec, month in report.due_reports(now):
+        try:
+            tg.send(sec["owner_tg_id"], report.month_text(sec["id"], month, now.date()))
+        except tg.TelegramError as e:
+            log.warning("Итоги месяца: секция %s: %s", sec["id"], e)      # не отмечаем — попробуем через час
+            continue
+        report.mark_sent(sec["id"], month)
+        n += 1
     return n
 
 

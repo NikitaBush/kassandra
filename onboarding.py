@@ -67,21 +67,69 @@ def on_invite_button(cq: dict, rest: str) -> None:
         tg.answer_callback(cq["id"])
         _edit(msg, "Хорошо, не привязываю. Если ошиблись — откройте ссылку ещё раз.")
         return
+    others = db.q("SELECT name FROM guardians WHERE member_id = ? AND tg_id <> ? ORDER BY linked_at",
+                  (inv["member_id"], user["id"]))
+    sec = db.one("SELECT * FROM sections WHERE id = ?", (inv["section_id"],))
+    # У ребёнка уже есть родитель — второй по той же ссылке только после ✅ тренера.
+    # Тренер сам себе (и демо-секция, где пользователь — тренер) подтверждать не должен.
+    if others and user["id"] != sec["owner_tg_id"]:
+        _request_coach(cq, msg, inv, sec, user, [o["name"] or "без имени" for o in others])
+        return
+    if not link(inv, user, user["id"]):  # повторное нажатие — без второго сообщения
+        tg.answer_callback(cq["id"], "Уже привязано")
+        return
+    tg.answer_callback(cq["id"], "Готово")
+    _edit(msg, linked_text(inv))
+    _ask_phone_if_missing(chat_id, user["id"])
+
+
+def link(inv, user: dict, actor_tg_id: int) -> bool:
+    """guardians += (ребёнок, человек); телефон — из его других привязок. → True, если добавили."""
     with db.transaction():
         phone = db.one("SELECT phone FROM guardians WHERE tg_id = ? AND phone IS NOT NULL", (user["id"],))
         added = db.run(
             "INSERT OR IGNORE INTO guardians (member_id, tg_id, name, phone) VALUES (?, ?, ?, ?)",
             (inv["member_id"], user["id"], _full_name(user), phone["phone"] if phone else None))
         if added:
-            db.audit("guardian_linked", inv["section_id"], user["id"],
-                     {"member_id": inv["member_id"], "invite": code})
-    if not added:  # повторное нажатие — без второго сообщения
-        tg.answer_callback(cq["id"], "Уже привязано")
+            db.audit("guardian_linked", inv["section_id"], actor_tg_id,
+                     {"member_id": inv["member_id"], "invite": inv["code"], "tg_id": user["id"]})
+    return bool(added)
+
+
+def linked_text(inv) -> str:
+    return (f"✓ Привязал: {inv['kid']}, секция «{inv['title']}».\n"
+            f"Сюда буду присылать счета и ссылки на оплату.")
+
+
+def _who(user: dict) -> str:
+    name = _full_name(user) or f"id {user['id']}"
+    return f"{name} (@{user['username']})" if user.get("username") else name
+
+
+def _request_coach(cq: dict, msg: dict, inv, sec, user: dict, others: list[str]) -> None:
+    import actions  # здесь, а не наверху: actions импортирует onboarding
+    text = (f"🔐 {_who(user)} хочет привязаться к ребёнку {inv['kid']}. "
+            f"Уже привязан: {', '.join(others)}. Привязать?")
+    payload = {"code": inv["code"], "member_id": inv["member_id"], "user": {
+        k: user.get(k) for k in ("id", "first_name", "last_name", "username")}, "text": text}
+    existing = db.one("SELECT id, status FROM proposals WHERE section_id = ? AND kind = 'guardian' "
+                      "AND json_extract(ref, '$.member_id') = ? AND json_extract(ref, '$.user.id') = ? "
+                      "ORDER BY id DESC LIMIT 1", (sec["id"], inv["member_id"], user["id"]))
+    if existing is not None and existing["status"] == "proposed":
+        tg.answer_callback(cq["id"], "Запрос уже у тренера")
         return
-    tg.answer_callback(cq["id"], "Готово")
-    _edit(msg, f"✓ Привязал: {inv['kid']}, секция «{inv['title']}».\n"
-               f"Сюда буду присылать счета и ссылки на оплату.")
-    _ask_phone_if_missing(chat_id, user["id"])
+    if existing is not None and existing["status"] == "rejected":
+        tg.answer_callback(cq["id"])
+        _edit(msg, "Тренер не подтвердил привязку")
+        return
+    pid = actions._new_proposal(sec["id"], "guardian", payload)
+    db.audit("guardian_requested", sec["id"], user["id"], {"member_id": inv["member_id"], "proposal_id": pid})
+    tg.answer_callback(cq["id"])
+    if actions._dm_owner(sec, text, actions._coach_buttons(pid)):
+        _edit(msg, "Отправил запрос тренеру — привяжу после подтверждения")
+    else:
+        _edit(msg, "Отправил запрос тренеру — привяжу после подтверждения. "
+                   "Если долго нет ответа, напомните тренеру открыть бота.")
 
 
 def _ask_phone_if_missing(chat_id: int, tg_id: int) -> None:

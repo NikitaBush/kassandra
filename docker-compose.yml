@@ -1,0 +1,10 @@
+services:
+  kassandra:
+    build: .
+    env_file: .env
+    environment:
+      LLM_BACKEND: api            # в образе нет claude CLI — разбор через ANTHROPIC_API_KEY
+      DB_PATH: /data/kassandra.db
+    volumes:
+      - ./data:/data
+    restart: unless-stopped

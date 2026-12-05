@@ -281,8 +281,15 @@ def on_coach_decision(cq: dict, rest: str) -> None:
             db.run("UPDATE collections SET status = 'rejected', approved_by = ? WHERE id = ?",
                    (coach_id, payload["collection_id"]))
         db.audit("proposal_rejected", sec["id"], coach_id, {"proposal_id": row["id"], "kind": row["kind"]})
+        if row["kind"] == "guardian":
+            _tell(payload["user"]["id"], "Тренер не подтвердил привязку")
+            _append_to_message(cq, "✏️ Не привязал.")
+            return
         where = "сюда" if _in_dm(sec) else "в группе"
         _append_to_message(cq, f"✏️ Не делаю. Если нужно иначе — напишите {where}, как правильно.")
+        return
+    if row["kind"] == "guardian":
+        _approve_guardian(cq, sec, payload, coach_id)
         return
     if row["kind"] == "absence":
         ctx = build_ctx(sec["id"], cq["from"])
@@ -314,6 +321,30 @@ def on_coach_decision(cq: dict, rest: str) -> None:
                (coach_id, posted.get("message_id"), c["id"]))
         db.audit("collection_approved", sec["id"], coach_id, {"collection_id": c["id"]})
         _append_to_message(cq, "✅ Объявил." if _in_dm(sec) else "✅ Объявил в группе.")
+
+
+def _tell(chat_id: int, text: str, **kw) -> bool:
+    try:
+        tg.send(chat_id, text, **kw)
+        return True
+    except tg.TelegramError as e:
+        log.warning("Сообщение %s: %s", chat_id, e)
+        return False
+
+
+def _approve_guardian(cq: dict, sec, payload: dict, coach_id: int) -> None:
+    """✅ тренера на второго родителя: привязка + «✓ Привязал…» и запрос телефона человеку."""
+    user = payload["user"]
+    kid = db.one("SELECT id, name FROM members WHERE id = ? AND section_id = ?", (payload["member_id"], sec["id"]))
+    if kid is None:
+        _append_to_message(cq, "Ребёнка больше нет в секции — не привязал.")
+        return
+    inv = {"code": payload["code"], "member_id": kid["id"], "kid": kid["name"], "section_id": sec["id"],
+           "title": sec["title"]}
+    onboarding.link(inv, user, coach_id)
+    if _tell(user["id"], onboarding.linked_text(inv)) and not onboarding._has_phone(user["id"]):
+        _tell(user["id"], onboarding.PHONE_TEXT, markup=onboarding.PHONE_KEYBOARD)
+    _append_to_message(cq, "✅ Привязал.")
 
 
 def _in_dm(sec) -> bool:
