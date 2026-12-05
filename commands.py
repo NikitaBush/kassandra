@@ -6,6 +6,7 @@ import agent_ui
 import billing
 import bills_ui
 import db
+import demo
 import onboarding
 import payments
 import section
@@ -76,9 +77,13 @@ def _owner_section(message: dict):
 
 
 def _coach_section(message: dict, cmd: str, not_coach: str):
-    """Секция тренера: в группе — её секция (если вызвал владелец), в личке — единственная его секция."""
+    """Секция тренера: в группе — её секция (если вызвал владелец); в личке — демо-секция этой лички,
+    иначе единственная его секция."""
     if _is_group(message):
         return _owner_section(message)
+    here = section.by_chat(message["chat"]["id"])
+    if here is not None and here["owner_tg_id"] == message["from"]["id"]:
+        return here
     own = db.q("SELECT * FROM sections WHERE owner_tg_id = ? ORDER BY id", (message["from"]["id"],))
     if not own:
         _reply(message, not_coach)
@@ -207,6 +212,19 @@ def agent_cmd(message: dict, args: str) -> None:
         return
     if _is_group(message):
         _reply(message, f"Предложений: {n} — у вас в личке." if n else "Предложений нет.")
+
+
+@command("demo")
+def demo_cmd(message: dict, args: str) -> None:
+    """/demo в личке — своя демо-секция (тренер + родитель всех детей). Повторно — сброс."""
+    if _is_group(message):
+        _reply(message, f"Демо запускается в личке: откройте https://t.me/{BOT_USERNAME} и напишите /demo")
+        return
+    sid, created, need_phone = demo.start(message["from"])
+    _reply(message, demo.scenario(sid, created))
+    if need_phone:
+        tg.send(message["chat"]["id"], "Для чеков об оплате нужен ваш телефон (так требует ЮKassa). "
+                + onboarding.PHONE_TEXT, markup=onboarding.PHONE_KEYBOARD)
 
 
 @command("autopay")

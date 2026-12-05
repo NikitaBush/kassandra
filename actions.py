@@ -206,7 +206,8 @@ def _answer_bill(result, sec, message, ctx) -> None:
         tg.send(ctx.sender_id, text, markup=markup)
         if need_phone:
             tg.send(ctx.sender_id, onboarding.PHONE_TEXT, markup=onboarding.PHONE_KEYBOARD)
-        tg.send(message["chat"]["id"], "Ответил в личку.", reply_to=message.get("message_id"))
+        if message["chat"]["id"] != ctx.sender_id:       # в демо-секции «чат» и есть личка
+            tg.send(message["chat"]["id"], "Ответил в личку.", reply_to=message.get("message_id"))
     except tg.TelegramError:
         tg.send(message["chat"]["id"], f"Отвечу лично: откройте https://t.me/{commands.BOT_USERNAME}, "
                                        f"нажмите «Старт» и спросите ещё раз.", reply_to=message.get("message_id"))

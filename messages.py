@@ -23,8 +23,11 @@ TYPING_EVERY = 4                         # «печатает…» живёт ~5
 def handle(message: dict) -> None:
     chat = message["chat"]
     if chat.get("type") == "private":
-        onboarding.handle_phone_text(message)
-        return
+        if onboarding.handle_phone_text(message):
+            return
+        # Личка разбирается только в демо-секции (/demo): там она — «чат секции».
+        if section.by_chat(chat["id"]) is None:
+            return
     if message.get("from", {}).get("is_bot"):
         return
     sec = section.by_chat(chat["id"])
