@@ -195,3 +195,16 @@ CREATE INDEX IF NOT EXISTS idx_members_section ON members (section_id);
 CREATE INDEX IF NOT EXISTS idx_guardians_tg    ON guardians (tg_id);
 CREATE INDEX IF NOT EXISTS idx_payments_status ON payments (status);
 CREATE INDEX IF NOT EXISTS idx_audit_section   ON audit_log (section_id, at);
+
+-- После ✅ тренера строки счёта не меняются: правки — только отдельной корректировкой.
+CREATE TRIGGER IF NOT EXISTS bill_lines_frozen_insert BEFORE INSERT ON bill_lines
+WHEN (SELECT status FROM bills WHERE id = NEW.bill_id) <> 'draft'
+BEGIN SELECT RAISE(ABORT, 'bill is approved: lines are frozen'); END;
+
+CREATE TRIGGER IF NOT EXISTS bill_lines_frozen_update BEFORE UPDATE ON bill_lines
+WHEN (SELECT status FROM bills WHERE id = OLD.bill_id) <> 'draft'
+BEGIN SELECT RAISE(ABORT, 'bill is approved: lines are frozen'); END;
+
+CREATE TRIGGER IF NOT EXISTS bill_lines_frozen_delete BEFORE DELETE ON bill_lines
+WHEN (SELECT status FROM bills WHERE id = OLD.bill_id) <> 'draft'
+BEGIN SELECT RAISE(ABORT, 'bill is approved: lines are frozen'); END;
