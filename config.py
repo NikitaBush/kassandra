@@ -31,6 +31,7 @@ _load_env(ENV_PATH)
 TG_TOKEN = os.environ.get("TG_TOKEN", "")
 YOOKASSA_MCP_URL = os.environ.get("YOOKASSA_MCP_URL", "https://mcp.yookassa.ru/hackathon")
 YOOKASSA_MCP_TOKEN = os.environ.get("YOOKASSA_MCP_TOKEN", "")
+YOOKASSA_SHOP_ID = os.environ.get("YOOKASSA_SHOP_ID", "")
 DB_PATH = os.environ.get("DB_PATH", str(BASE_DIR / "kassandra.db"))
 
 

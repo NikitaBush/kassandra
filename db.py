@@ -55,10 +55,12 @@ def one(sql: str, params: tuple | list = ()) -> sqlite3.Row | None:
 
 
 def run(sql: str, params: tuple | list = ()) -> int:
-    """INSERT/UPDATE/DELETE → lastrowid (для INSERT) или число изменённых строк."""
+    """INSERT → lastrowid (0, если INSERT OR IGNORE ничего не вставил); UPDATE/DELETE → число строк."""
     with _lock:
         cur = _c().execute(sql, params)
-        return cur.lastrowid if sql.lstrip().upper().startswith("INSERT") else cur.rowcount
+        if sql.lstrip().upper().startswith("INSERT"):
+            return cur.lastrowid if cur.rowcount > 0 else 0
+        return cur.rowcount
 
 
 class transaction:

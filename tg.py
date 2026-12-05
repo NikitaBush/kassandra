@@ -57,6 +57,15 @@ def send(chat_id: int, text: str, reply_to: int | None = None, markup: dict | No
     return call("sendMessage", params)
 
 
+def edit(chat_id: int, message_id: int, text: str, markup: dict | None = None, html: bool = False) -> dict:
+    params = {"chat_id": chat_id, "message_id": message_id, "text": text}
+    if markup:
+        params["reply_markup"] = markup
+    if html:
+        params["parse_mode"] = "HTML"
+    return call("editMessageText", params)
+
+
 def answer_callback(callback_id: str, text: str | None = None, alert: bool = False) -> None:
     params = {"callback_query_id": callback_id}
     if text:
