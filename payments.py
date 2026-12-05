@@ -278,17 +278,28 @@ def report_text(bill_id: int) -> str:
     rows = bill_status(bill_id)
     due = [r for r in rows if r["amount_kop"] > 0]
     paid = [r for r in due if r["payment"] is not None and r["payment"]["status"] == "succeeded"]
-    paid_sum = sum(r["payment"]["paid_kop"] for r in paid)
-    total = sum(r["amount_kop"] for r in due)
+    refunded = {r["member_id"]: refunded_kop(r["payment"]["id"]) for r in paid}
+    # Возврат уменьшает и оплаченное, и итог: отменённое занятие больше не к оплате.
+    paid_sum = sum(r["payment"]["paid_kop"] - refunded[r["member_id"]] for r in paid)
+    total = sum(r["amount_kop"] for r in due) - sum(refunded.values())
     lines = [f"{sec['title']} · {fmt.MONTHS[int(bill['month'][5:7]) - 1]}: оплатили {len(paid)} из {len(due)} · "
              f"{fmt.rub(paid_sum).replace(' ₽', '')} из {fmt.rub(total)}"]
     for r in rows:
         if r["amount_kop"] <= 0:
             lines.append(f"➖ {r['name']} — 0 ₽")
+        elif r in paid and refunded[r["member_id"]]:
+            net = r["payment"]["paid_kop"] - refunded[r["member_id"]]
+            lines.append(f"✅ {r['name']} — {fmt.rub(net)} (возврат {fmt.rub(refunded[r['member_id']])})")
         else:
             mark = "✅" if r in paid else "⏳"
             lines.append(f"{mark} {r['name']} — {fmt.rub(r['amount_kop'])}")
     return "\n".join(lines)
+
+
+def refunded_kop(payment_id: int) -> int:
+    """Сколько уже вернули по платежу (возвраты со статусом done)."""
+    return db.one("SELECT COALESCE(SUM(amount_kop), 0) s FROM refunds WHERE payment_id = ? AND status = 'done'",
+                  (payment_id,))["s"]
 
 
 def report_message_id(bill_id: int) -> int | None:

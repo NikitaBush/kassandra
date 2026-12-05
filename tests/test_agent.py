@@ -83,7 +83,7 @@ def test_refund_after_coach_confirms_cancel():
     props = proposals_to_coach()
     assert len(props) == 1, props
     text, data, button = props[0]
-    assert text == f"🤖 Отменено Пн 14 дек. Лёша и Маша уже оплатили его — вернуть по 500 ₽?", text
+    assert text == "🤖 Отменено Пн 14 дек. За Лёшу и Машу это занятие уже оплачено — вернуть по 500 ₽?", text
     assert button == "✅ Вернуть"
     agent_ui.after_cancel(sid, ["2026-12-14"])                                     # то же событие — без дубля
     assert len(proposals_to_coach()) == 1
@@ -100,6 +100,15 @@ def test_refund_after_coach_confirms_cancel():
     assert f"↩️ Вернули 500 ₽ за отменённое Пн 14 дек (Лёша), деньги придут на карту." in to_a, to_a
     assert any("✅ Вернул: Лёша 500" in e for e in edits())
 
+    # Отчёт в группе отредактирован на месте: оплачено за вычетом возвратов.
+    chat = db.one("SELECT chat_id FROM sections WHERE id = ?", (sid,))["chat_id"]
+    report = tp.fake_tg.to(chat, "editMessageText")[-1]
+    assert report["message_id"] == payments.report_message_id(bill_id)
+    assert not [m for m in tp.fake_tg.to(chat) if "оплатили" in m["text"]]       # новое сообщение не публикуем
+    assert f"✅ Маша — 5{NBSP}500 ₽ (возврат 500 ₽)" in report["text"], report["text"]  # 6 000 − 500
+    assert f"✅ Лёша — 3{NBSP}500 ₽ (возврат 500 ₽)" in report["text"]
+    assert f"оплатили 2 из 4 · 9{NBSP}000 из 22{NBSP}000 ₽" in report["text"], report["text"]  # 23 000 − 2 × 500
+
     press(COACH, data)                                                            # повторное нажатие
     assert answers()[-1] == "Уже обработано" and len(tp.mcp.refunds) == 2
     acts = {r["action"] for r in db.q("SELECT action FROM audit_log WHERE section_id = ?", (sid,))}
@@ -112,7 +121,7 @@ def test_refund_only_paid_and_not_skipped():
     db.run("INSERT INTO cancellations (section_id, day) VALUES (?, '2026-12-02')", (sid,))
     agent_ui.after_cancel(sid, ["2026-12-02"])
     text = proposals_to_coach()[0][0]
-    assert "Маша и Ваня уже оплатили" in text and "Лёша" not in text and "Петя" not in text, text
+    assert "За Машу и Ваню это занятие уже оплачено" in text and "Лёш" not in text and "Пет" not in text, text
     agent_ui.after_cancel(sid, ["2026-12-21"])                                   # Пн 21: Лёша, Маша, Ваня
     assert len(proposals_to_coach()) == 2
     db.run("INSERT INTO cancellations (section_id, day) VALUES (?, '2026-12-05')", (sid,))
@@ -133,6 +142,14 @@ def test_refund_rejected_and_overpay_guard():
     assert rows == {"Лёша": "done", "Маша": "failed"}, rows
     assert any("Не вернул: Маша — вернули бы больше оплаченного" in e for e in edits())
     assert db.one("SELECT 1 FROM audit_log WHERE action = 'refund_failed' AND section_id = ?", (sid,))
+
+
+def test_refund_text_single_and_accusative():
+    sid, ids, bill_id = demo(paid=("Маша",))
+    agent_ui.after_cancel(sid, ["2026-12-18"])                                   # Пт 18: у Лёши не его день
+    assert proposals_to_coach()[0][0] == "🤖 Отменено Пт 18 дек. За Машу это занятие уже оплачено — вернуть 500 ₽?"
+    import fmt
+    assert [fmt.accusative(n) for n in ("Лёша", "Маша", "Петя", "Ваня", "Иван", "Игорь", "Дима Петров")] ==         ["Лёшу", "Машу", "Петю", "Ваню", "Ивана", "Игоря", "Диму Петрова"]
 
 
 # ---------------- 2. напоминание ----------------

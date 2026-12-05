@@ -58,3 +58,21 @@ def rub(kop: int) -> str:
     whole, frac = divmod(int(kop), 100)
     s = f"{whole:,}".replace(",", " ")
     return f"{s},{frac:02d} ₽" if frac else f"{s} ₽"
+
+
+def _acc_word(w: str) -> str:
+    low = w.lower()
+    if low.endswith("а"):
+        return w[:-1] + "у"
+    if low.endswith("я"):
+        return w[:-1] + "ю"
+    if low.endswith(("й", "ь")):
+        return w[:-1] + "я"
+    if low[-1:] in "бвгджзклмнпрстфхцчшщ":
+        return w + "а"
+    return w
+
+
+def accusative(name: str) -> str:
+    """Имя в винительном падеже: «за Машу», «за Лёшу», «за Ивана». Без словаря — по окончанию каждого слова."""
+    return " ".join(_acc_word(w) for w in name.split())

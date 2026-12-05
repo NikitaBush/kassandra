@@ -52,7 +52,7 @@ def dispatch_bill(bill_id: int, coach_id: int, retry: bool = False) -> None:
         return
     paid_links = sum(1 for link in links.values() if link.payment is not None)
     text = (f"Счёт за {_month(bill)} {'дослан' if retry else 'отправлен'}: писем родителям {letters}, "
-            f"ссылок на оплату {paid_links}. Отчёт об оплатах — в группе.")
+            f"ссылок на оплату {paid_links}. Отчёт об оплатах — {'ниже' if _in_dm(sec) else 'в группе'}.")
     if problems:
         text += "\n\n⚠️ Без ссылки:\n" + "\n".join(problems)
     if undelivered:
@@ -65,6 +65,10 @@ def dispatch_bill(bill_id: int, coach_id: int, retry: bool = False) -> None:
         pid, created = agent.propose(sec["id"], "autopay", {"bill_id": bill_id})
         if created:
             agent_ui.send_proposal(pid)
+
+
+def _in_dm(sec) -> bool:
+    return sec["chat_id"] == sec["owner_tg_id"]       # демо-секция: отчёт идёт в ту же личку
 
 
 def _dm(tg_id: int, text: str, markup=None) -> bool:

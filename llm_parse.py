@@ -93,6 +93,11 @@ class Ctx:
     is_coach: bool
     sender_name: str = ""
     cancellations: set = field(default_factory=set)   # {date}
+    in_dm: bool = False       # демо-секция: «чат секции» — это личка тренера
+
+    @property
+    def here(self) -> str:
+        return "сюда" if self.in_dm else "в группу"
 
     @property
     def today(self) -> date:
@@ -677,10 +682,10 @@ def _cancellation(p: dict, ctx: Ctx) -> Result:
     if ctx.is_coach:
         return Result("confirm_cancel", cancel_days=sessions,
                       coach_text=f"Я понял так: отменить {noun} {days_text} для всей секции.\n"
-                                 f"После ✅ напишу в группу, в счёт за месяц {noun} не войдёт.")
+                                 f"После ✅ напишу {ctx.here}, в счёт за месяц {noun} не войдёт.")
     return Result("ask_coach", cancel_days=sessions,
                   coach_text=f"Я понял так: родитель пишет, что {days_text} занятия не будет.\n"
-                             f"Это так? ✅ — отменю {noun} для всей секции и напишу в группу.")
+                             f"Это так? ✅ — отменю {noun} для всей секции и напишу {ctx.here}.")
 
 
 def _collection(p: dict, ctx: Ctx) -> Result:

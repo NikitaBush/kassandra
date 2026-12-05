@@ -42,6 +42,7 @@ def build_ctx(section_id: int, user: dict, now: datetime | None = None) -> llm_p
     name = " ".join(x for x in (user.get("first_name"), user.get("last_name")) if x) or user.get("username") or ""
     return llm_parse.Ctx(now=now or datetime.now(), schedule=sched, children=children, sender_id=user["id"],
                          sender_children=own, is_coach=sec["owner_tg_id"] == user["id"], sender_name=name,
+                         in_dm=sec["chat_id"] == sec["owner_tg_id"],
                          cancellations=cancels)
 
 
@@ -280,7 +281,8 @@ def on_coach_decision(cq: dict, rest: str) -> None:
             db.run("UPDATE collections SET status = 'rejected', approved_by = ? WHERE id = ?",
                    (coach_id, payload["collection_id"]))
         db.audit("proposal_rejected", sec["id"], coach_id, {"proposal_id": row["id"], "kind": row["kind"]})
-        _append_to_message(cq, "✏️ Не делаю. Если нужно иначе — напишите в группе, как правильно.")
+        where = "сюда" if _in_dm(sec) else "в группе"
+        _append_to_message(cq, f"✏️ Не делаю. Если нужно иначе — напишите {where}, как правильно.")
         return
     if row["kind"] == "absence":
         ctx = build_ctx(sec["id"], cq["from"])
@@ -300,7 +302,7 @@ def on_coach_decision(cq: dict, rest: str) -> None:
         noun = "Занятие" if len(days) == 1 else "Занятия"
         verb = "отменено" if len(days) == 1 else "отменены"
         tg.send(sec["chat_id"], f"{noun} {days_text} {verb}. В счёт за месяц не войдёт.")
-        _append_to_message(cq, "✅ Отменил и написал в группу.")
+        _append_to_message(cq, "✅ Отменил." if _in_dm(sec) else "✅ Отменил и написал в группу.")
         agent_ui.after_cancel(sec["id"], days)      # уже оплачено? → предложит тренеру возврат
     elif row["kind"] == "collection":
         c = db.one("SELECT * FROM collections WHERE id = ?", (payload["collection_id"],))
@@ -311,7 +313,12 @@ def on_coach_decision(cq: dict, rest: str) -> None:
         db.run("UPDATE collections SET status = 'approved', approved_by = ?, message_id = ? WHERE id = ?",
                (coach_id, posted.get("message_id"), c["id"]))
         db.audit("collection_approved", sec["id"], coach_id, {"collection_id": c["id"]})
-        _append_to_message(cq, "✅ Объявил в группе.")
+        _append_to_message(cq, "✅ Объявил." if _in_dm(sec) else "✅ Объявил в группе.")
+
+
+def _in_dm(sec) -> bool:
+    """Демо-секция (/demo): чат секции — личка тренера, «в группу» там не к месту."""
+    return sec["chat_id"] == sec["owner_tg_id"]
 
 
 def _append_to_message(cq: dict, line: str) -> None:

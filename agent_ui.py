@@ -98,6 +98,8 @@ def _refund(row, sec, coach_id: int, approve: bool) -> str:
     for r in ok:
         payments_ui._dm(r["payer_tg_id"], f"↩️ Вернули {fmt.rub(r['amount_kop'])} за отменённое {day_text} "
                                           f"({r['name']}), деньги придут на карту.")
+    for bill_id in {r["bill_id"] for r in ok if r["bill_id"]}:
+        payments_ui.post_report(bill_id)                # отчёт правится на месте: «Маша — 6 000 ₽ (возврат 500 ₽)»
     parts = []
     if ok:
         parts.append("✅ Вернул: " + ", ".join(f"{r['name']} {fmt.rub(r['amount_kop'])}" for r in ok))

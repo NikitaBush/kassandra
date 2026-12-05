@@ -131,6 +131,46 @@ def test_demo_again_resets():
     assert db.one("SELECT 1 FROM audit_log WHERE action = 'demo_restarted' AND section_id = ?", (sid,))
 
 
+def test_demo_texts_say_here_not_group():
+    """В демо «чат секции» — личка: никаких «напишу в группу»; в обычной группе тексты прежние."""
+    import actions as act
+    import payments_ui
+    from datetime import datetime
+    sec = section.by_chat(JURY)
+    ctx = act.build_ctx(sec["id"], USER, now=datetime(2026, 12, 5, 12))
+    assert ctx.in_dm
+    canc = llm_parse.normalize({"type": "cancellation", "children": [], "dates": [{"kind": "date", "day": 14}],
+                                "range": None, "reason": None, "collection": None, "question": None,
+                                "confidence": 0.9, "ambiguity": None})
+    r = llm_parse.resolve(canc, ctx, "В понедельник 14-го тренировки не будет")
+    assert "После ✅ напишу сюда" in r.coach_text and "в группу" not in r.coach_text, r.coach_text
+    group_sec = section.by_chat(-777)
+    gctx = act.build_ctx(group_sec["id"], USER, now=datetime(2026, 12, 5, 12))
+    canc2 = llm_parse.normalize({**canc, "dates": [{"kind": "date", "day": 15}]})
+    assert "напишу в группу" in llm_parse.resolve(canc2, gctx, "Во вторник 15-го не будет").coach_text
+
+    # ✅ отмены в демо: «✅ Отменил.»; сводка после счёта: «Отчёт об оплатах — ниже».
+    pid = act._new_proposal(sec["id"], "cancel", {"cancel_days": ["2026-12-14"], "reason": None})
+    tp.fake_tg.sent.clear()
+    import callbacks
+    callbacks.handle({"id": "cq", "from": {"id": JURY}, "data": f"k:{pid}:y",
+                      "message": {"message_id": 5, "chat": {"id": JURY}, "text": "Я понял так"}})
+    edit = [p["text"] for m, p in tp.fake_tg.sent if m == "editMessageText"][-1]
+    assert edit.endswith("✅ Отменил."), edit
+    gpid = act._new_proposal(group_sec["id"], "cancel", {"cancel_days": ["2026-12-15"], "reason": None})
+    callbacks.handle({"id": "cq", "from": {"id": JURY}, "data": f"k:{gpid}:y",
+                      "message": {"message_id": 6, "chat": {"id": JURY}, "text": "Я понял так"}})
+    edit = [p["text"] for m, p in tp.fake_tg.sent if m == "editMessageText"][-1]
+    assert edit.endswith("✅ Отменил и написал в группу."), edit
+
+    bill, _, _ = billing.prepare_bill(sec["id"], "2026-12", JURY)
+    billing.approve(bill["id"], JURY, billing.bill_version(bill["id"]))
+    tp.fake_tg.sent.clear()
+    payments_ui.dispatch_bill(bill["id"], JURY)
+    summary = [m["text"] for m in sent_to(JURY) if m["text"].startswith("Счёт за")][-1]
+    assert "Отчёт об оплатах — ниже." in summary, summary
+
+
 def test_demo_in_group_points_to_dm():
     tp.fake_tg.sent.clear()
     say("/demo", chat_id=-777, chat_type="group")

@@ -101,7 +101,7 @@ def propose_refund(section_id: int, day: str) -> tuple[int, bool] | None:
 
 
 def refund_rows(section_id: int, day: str, status: str | None = None) -> list:
-    sql = ("SELECT r.*, p.yk_id, p.paid_kop, p.payer_tg_id, p.member_id, m.name FROM refunds r "
+    sql = ("SELECT r.*, p.yk_id, p.paid_kop, p.payer_tg_id, p.member_id, p.kind, p.ref_id, m.name FROM refunds r "
            "JOIN payments p ON p.id = r.payment_id JOIN members m ON m.id = p.member_id "
            "WHERE m.section_id = ? AND r.reason = ?")
     args = [section_id, refund_reason(day)]
@@ -116,15 +116,15 @@ def _names(names: list[str]) -> str:
 
 
 def refund_text(section_id: int, day: str) -> str:
-    """«Отменено Пн 14 дек. Лёша и Маша уже оплатили его — вернуть по 500 ₽?»"""
+    """«Отменено Пн 14 дек. За Лёшу и Машу это занятие уже оплачено — вернуть по 500 ₽?»"""
     rows = refund_rows(section_id, day, "proposed")
-    head = f"Отменено {fmt.day_short(date.fromisoformat(day))}. {_names([r['name'] for r in rows])}"
+    head = (f"Отменено {fmt.day_short(date.fromisoformat(day))}. "
+            f"За {_names([fmt.accusative(r['name']) for r in rows])} это занятие уже оплачено — вернуть")
     if len(rows) == 1:
-        return f"{head} уже оплатил(а) его — вернуть {fmt.rub(rows[0]['amount_kop'])}?"
+        return f"{head} {fmt.rub(rows[0]['amount_kop'])}?"
     if len({r["amount_kop"] for r in rows}) == 1:
-        return f"{head} уже оплатили его — вернуть по {fmt.rub(rows[0]['amount_kop'])}?"
-    return f"{head} уже оплатили его — вернуть: " + ", ".join(f"{r['name']} {fmt.rub(r['amount_kop'])}"
-                                                            for r in rows) + "?"
+        return f"{head} по {fmt.rub(rows[0]['amount_kop'])}?"
+    return f"{head}: " + ", ".join(f"{r['name']} {fmt.rub(r['amount_kop'])}" for r in rows) + "?"
 
 
 def execute_refund(section_id: int, day: str, actor_tg_id: int) -> list[dict]:
@@ -139,6 +139,7 @@ def execute_refund(section_id: int, day: str, actor_tg_id: int) -> list[dict]:
     out = []
     for r in rows:
         res = {"name": r["name"], "member_id": r["member_id"], "payer_tg_id": r["payer_tg_id"],
+               "bill_id": r["ref_id"] if r["kind"] == "bill" else None,
                "amount_kop": r["amount_kop"], "ok": False, "error": None}
         try:
             already = sum(x["amount_kop"] for x in client.get_refunds(r["yk_id"]) if x["status"] != "canceled")
