@@ -74,7 +74,7 @@ def ensure_link(bill_id: int, member_id: int) -> Link:
                (bill_id, member_id, f"-{STALE_MINUTES} minutes"))
         existing = active_payment("bill", bill_id, member_id)
         if existing is not None:
-            if existing["url"] or existing["status"] == "succeeded":
+            if existing["url"] or existing["status"] == "succeeded" or existing["autopay"]:
                 return Link(payment=existing)
             return Link(error="creating", text=f"{line['name']}: ссылка создаётся, повторите через минуту")
         payer = payer_for(member_id)
@@ -91,15 +91,16 @@ def ensure_link(bill_id: int, member_id: int) -> Link:
             pid = None
     if pid is None:
         existing = active_payment("bill", bill_id, member_id)
-        if existing is not None and (existing["url"] or existing["status"] == "succeeded"):
+        if existing is not None and (existing["url"] or existing["status"] == "succeeded" or existing["autopay"]):
             return Link(payment=existing)
         return Link(error="creating", text=f"{line['name']}: ссылка создаётся, повторите через минуту")
 
     desc = description(sec["title"], bill["month"], line["name"])
     receipt = mcp_client.make_receipt(line["amount_kop"], desc, phone=payer["phone"])
+    save = None if autopay_opted_out(member_id, payer["tg_id"]) else "required"
     try:
         yk_id, status, url = _client(sec["id"]).create_payment(
-            line["amount_kop"], desc, receipt=receipt, save_payment_method="optional")
+            line["amount_kop"], desc, receipt=receipt, save_payment_method=save)
         if not url:
             raise mcp_client.McpError("ЮKassa не вернула ссылку на оплату")
     except Exception as e:
@@ -107,7 +108,8 @@ def ensure_link(bill_id: int, member_id: int) -> Link:
         db.audit("payment_failed", sec["id"], None, {"bill_id": bill_id, "member_id": member_id, "error": str(e)})
         log.error("create_payment %s: %s", desc, e)
         return Link(error="failed", text=f"{line['name']}: ЮKassa не создала платёж — {e}")
-    status = status if status in ("pending", "waiting_for_capture", "succeeded", "canceled") else "pending"
+    # Статус ведёт поллер: даже мгновенный succeeded он увидит как переход и разошлёт уведомления.
+    status = "waiting_for_capture" if status == "waiting_for_capture" else "pending"
     db.run("UPDATE payments SET yk_id = ?, url = ?, status = ?, updated_at = datetime('now') WHERE id = ?",
            (yk_id, url, status, pid))
     db.audit("payment_created", sec["id"], None, {"payment_id": pid, "bill_id": bill_id, "member_id": member_id,
@@ -115,13 +117,16 @@ def ensure_link(bill_id: int, member_id: int) -> Link:
     return Link(payment=db.one("SELECT * FROM payments WHERE id = ?", (pid,)), created=True)
 
 
-def issue_bill(bill_id: int, actor_tg_id: int | None = None) -> tuple[dict, list]:
-    """Ссылки по всем строкам утверждённого счёта. → ({member_id: Link}, проблемы). Счёт → sent."""
+def issue_bill(bill_id: int, actor_tg_id: int | None = None, skip: set = frozenset()) -> tuple[dict, list]:
+    """Ссылки по строкам утверждённого счёта (кроме skip — их спишем автоплатежом после ✅ тренера).
+    → ({member_id: Link}, проблемы). Счёт → sent."""
     bill = billing.get_bill(bill_id)
     if bill["status"] not in ("approved", "sent"):
         raise billing.BillError("Счёт ещё не утверждён")
     links, problems = {}, []
     for line in billing.bill_lines(bill_id):
+        if line["member_id"] in skip:
+            continue
         link = ensure_link(bill_id, line["member_id"])
         links[line["member_id"]] = link
         if link.error and link.error != "nothing":
@@ -130,6 +135,80 @@ def issue_bill(bill_id: int, actor_tg_id: int | None = None) -> tuple[dict, list
         db.audit("bill_sent", bill["section_id"], actor_tg_id, {
             "bill_id": bill_id, "payments": sum(1 for x in links.values() if x.payment), "problems": problems})
     return links, problems
+
+
+# ---------- автоплатёж сохранённой картой ----------
+
+def autopay_opted_out(member_id: int, payer_tg_id: int) -> bool:
+    row = db.one("SELECT enabled FROM saved_methods WHERE member_id = ? AND payer_tg_id = ?", (member_id, payer_tg_id))
+    return row is not None and not row["enabled"]
+
+
+def saved_method(member_id: int):
+    """Включённая сохранённая карта ребёнка; плательщик всё ещё привязан к нему и с телефоном для чека."""
+    return db.one("SELECT s.*, g.phone FROM saved_methods s JOIN guardians g "
+                  "ON g.member_id = s.member_id AND g.tg_id = s.payer_tg_id "
+                  "WHERE s.member_id = ? AND s.enabled = 1 AND g.phone IS NOT NULL "
+                  "ORDER BY s.created_at DESC LIMIT 1", (member_id,))
+
+
+def autopay_candidates(bill_id: int) -> list[dict]:
+    """Строки счёта к списанию: сумма > 0, активного платежа нет, есть включённая карта."""
+    out = []
+    for line in billing.bill_lines(bill_id):
+        if line["amount_kop"] <= 0 or active_payment("bill", bill_id, line["member_id"]) is not None:
+            continue
+        method = saved_method(line["member_id"])
+        if method is not None:
+            out.append({"member_id": line["member_id"], "name": line["name"], "amount_kop": line["amount_kop"],
+                        "method": method})
+    return out
+
+
+def charge_saved(bill_id: int, member_id: int, actor_tg_id: int | None = None) -> Link:
+    """Списание с сохранённой карты без ссылки (autopay = 1). Ошибка → строка удалена, Link.error = failed."""
+    bill = billing.get_bill(bill_id)
+    sec = db.one("SELECT * FROM sections WHERE id = ?", (bill["section_id"],))
+    line = db.one("SELECT bl.*, m.name FROM bill_lines bl JOIN members m ON m.id = bl.member_id "
+                  "WHERE bl.bill_id = ? AND bl.member_id = ?", (bill_id, member_id))
+    method = saved_method(member_id)
+    if line is None or line["amount_kop"] <= 0 or bill["status"] not in ("approved", "sent"):
+        return Link(error="nothing", text="нечего списывать")
+    if method is None:
+        return Link(error="no_card", text=f"{line['name']}: сохранённой карты нет или автоплатёж отключён")
+    try:
+        pid = db.run("INSERT INTO payments (kind, ref_id, member_id, payer_tg_id, amount_kop, autopay) "
+                     "VALUES ('bill', ?, ?, ?, ?, 1)", (bill_id, member_id, method["payer_tg_id"], line["amount_kop"]))
+    except sqlite3.IntegrityError:
+        return Link(payment=active_payment("bill", bill_id, member_id))
+    desc = description(sec["title"], bill["month"], line["name"])
+    try:
+        yk_id, status, _ = _client(sec["id"]).create_payment(
+            line["amount_kop"], desc, receipt=mcp_client.make_receipt(line["amount_kop"], desc, phone=method["phone"]),
+            payment_method_id=method["yk_method_id"])
+    except Exception as e:
+        db.run("DELETE FROM payments WHERE id = ?", (pid,))
+        db.audit("autopay_failed", sec["id"], actor_tg_id, {"bill_id": bill_id, "member_id": member_id,
+                                                            "error": str(e)})
+        log.error("autopay %s: %s", desc, e)
+        return Link(error="failed", text=f"{line['name']}: списать не получилось — {e}")
+    db.run("UPDATE payments SET yk_id = ?, status = ?, updated_at = datetime('now') WHERE id = ?",
+           (yk_id, "waiting_for_capture" if status == "waiting_for_capture" else "pending", pid))
+    db.audit("autopay_created", sec["id"], actor_tg_id, {"payment_id": pid, "bill_id": bill_id,
+                                                         "member_id": member_id, "amount_kop": line["amount_kop"],
+                                                         "yk_id": yk_id})
+    return Link(payment=db.one("SELECT * FROM payments WHERE id = ?", (pid,)), created=True)
+
+
+def set_autopay(payer_tg_id: int, enabled: bool) -> int:
+    """/autopay off|on в личке родителя. → сколько карт затронуто."""
+    rows = db.q("SELECT s.member_id, m.section_id FROM saved_methods s JOIN members m ON m.id = s.member_id "
+                "WHERE s.payer_tg_id = ?", (payer_tg_id,))
+    n = db.run("UPDATE saved_methods SET enabled = ? WHERE payer_tg_id = ?", (int(enabled), payer_tg_id))
+    for sid in {r["section_id"] for r in rows}:
+        db.audit("autopay_on" if enabled else "autopay_off", sid, payer_tg_id,
+                 {"members": [r["member_id"] for r in rows if r["section_id"] == sid]})
+    return n
 
 
 # ---------- опрос статусов ----------
@@ -142,7 +221,8 @@ def poll_once() -> list[tuple]:
     events = []
     for r in rows:
         try:
-            status, paid_kop, method_id = _client(r["section_id"]).get_payment(r["yk_id"])
+            info = _client(r["section_id"]).get_payment_info(r["yk_id"])
+            status, paid_kop, method_id = info["status"], info["paid_kop"], info["method_id"]
         except Exception as e:
             log.warning("get_payment %s: %s", r["yk_id"], e)
             continue
@@ -155,8 +235,12 @@ def poll_once() -> list[tuple]:
                 if not changed:
                     continue
                 if method_id and r["payer_tg_id"]:
-                    db.run("INSERT OR REPLACE INTO saved_methods (member_id, payer_tg_id, yk_method_id, enabled) "
-                           "VALUES (?, ?, ?, 1)", (r["member_id"], r["payer_tg_id"], method_id))
+                    # /autopay off родителя не перетираем: enabled остаётся как был.
+                    db.run("INSERT INTO saved_methods (member_id, payer_tg_id, yk_method_id, title) VALUES (?, ?, ?, ?) "
+                           "ON CONFLICT (member_id, payer_tg_id) DO UPDATE SET yk_method_id = excluded.yk_method_id, "
+                           "title = excluded.title",
+                           (r["member_id"], r["payer_tg_id"], method_id,
+                            f"*{info['card_last4']}" if info.get("card_last4") else None))
                 db.audit("payment_succeeded", r["section_id"], None, {
                     "payment_id": r["id"], "yk_id": r["yk_id"], "paid_kop": paid_kop,
                     "amount_kop": r["amount_kop"], "card_saved": bool(method_id)})

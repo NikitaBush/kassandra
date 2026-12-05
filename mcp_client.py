@@ -223,12 +223,12 @@ class McpClient:
 
     def get_payment(self, yk_id: str):
         """→ (status, paid_kop, payment_method_id)."""
-        schema = self.schema("get_payment")
-        props = schema.get("properties", {})
-        key = next((k for k in ("payment_id", "id") if k in props), None)
-        if key is None:
-            key = next(iter(schema.get("required") or props or ["payment_id"]))
-        data = self.call_tool("get_payment", {key: yk_id})
+        info = self.get_payment_info(yk_id)
+        return info["status"], info["paid_kop"], info["method_id"]
+
+    def get_payment_info(self, yk_id: str) -> dict:
+        """→ {status, paid_kop, method_id (только сохранённой карты), card_last4}."""
+        data = self.call_tool("get_payment", {_id_key(self.schema("get_payment")): yk_id})
         status = _find(data, "status")
         paid_kop = 0
         if status == "succeeded" or _find(data, "paid") is True:
@@ -238,8 +238,41 @@ class McpClient:
             if amount is not None:
                 paid_kop = str_to_kop(amount)
         pm = _find(data, "payment_method")
-        method_id = pm.get("id") if isinstance(pm, dict) and pm.get("saved") is not False else None
-        return status, paid_kop, method_id
+        pm = pm if isinstance(pm, dict) else {}
+        card = pm.get("card") if isinstance(pm.get("card"), dict) else {}
+        return {"status": status, "paid_kop": paid_kop,
+                "method_id": pm.get("id") if pm.get("saved") is True else None,
+                "card_last4": card.get("last4")}
+
+    # --- возвраты ---
+
+    def create_refund(self, yk_payment_id: str, amount_kop: int, description: str, receipt: dict | None = None):
+        """→ (yk_refund_id, status)."""
+        if amount_kop <= 0:
+            raise ValueError("Сумма возврата должна быть > 0")
+        args = _fit(self.schema("create_refund"), {
+            "payment_id": yk_payment_id, "amount": amount_kop, "description": description[:250], "receipt": receipt,
+        }, "create_refund")
+        data = self.call_tool("create_refund", args)
+        refund_id = _find(data, "id") or _regex(data, r"\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b")
+        if not refund_id:
+            raise McpError(f"create_refund: в ответе нет id возврата: {_dump(data)}")
+        return refund_id, _find(data, "status")
+
+    def get_refunds(self, yk_payment_id: str) -> list[dict]:
+        """Возвраты по платежу → [{id, status, amount_kop}]."""
+        tool = "get_refunds" if "get_refunds" in self.tools or not self.tools else "get_refunds_list"
+        data = self.call_tool(tool, {"payment_id": yk_payment_id})
+        items = data.get("items") if isinstance(data, dict) else data
+        if items is None and isinstance(data, dict):
+            items = _find(data, "items") or []
+        out = []
+        for it in items if isinstance(items, list) else []:
+            amount = it.get("amount")
+            value = amount.get("value") if isinstance(amount, dict) else amount
+            out.append({"id": it.get("id"), "status": it.get("status"),
+                        "amount_kop": str_to_kop(value) if value is not None else 0})
+        return out
 
 
 # ---------- разбор схемы и результата ----------
@@ -275,6 +308,12 @@ def _fit(schema: dict, values: dict, tool: str) -> dict:
         raise McpError(f"{tool}: нечем заполнить обязательные поля {missing}. "
                        f"Схема: {json.dumps(schema, ensure_ascii=False)}")
     return args
+
+
+def _id_key(schema: dict) -> str:
+    props = schema.get("properties", {})
+    key = next((k for k in ("payment_id", "id") if k in props), None)
+    return key or next(iter(schema.get("required") or props or ["payment_id"]))
 
 
 def _result_text(result: dict) -> str:

@@ -35,13 +35,16 @@ class FakeMCP:
         self.prefix = f"yk{FakeMCP.instances}"
         self.created = []          # (amount_kop, description, receipt, save_payment_method)
         self.status = {}           # yk_id → (status, paid_kop, method_id)
-        self.fail = None           # текст ошибки для следующего create_payment
+        self.fail = None           # текст ошибки для следующего create_payment / create_refund
+        self.refunds = []          # (yk_payment_id, amount_kop, description, receipt)
+        self.methods = []          # payment_method_id каждого create_payment (None — по ссылке)
 
     def create_payment(self, amount_kop, description, receipt=None, save_payment_method=None, payment_method_id=None):
         if self.fail:
             err, self.fail = self.fail, None
             raise RuntimeError(err)
         self.created.append((amount_kop, description, receipt, save_payment_method))
+        self.methods.append(payment_method_id)
         yk_id = self.yk(len(self.created))
         self.status[yk_id] = ("pending", 0, None)
         return yk_id, "pending", f"https://pay.example/{yk_id}"
@@ -50,7 +53,21 @@ class FakeMCP:
         return f"{self.prefix}-{n}"
 
     def get_payment(self, yk_id):
-        return self.status[yk_id]
+        return self.status[yk_id][:3]
+
+    def get_payment_info(self, yk_id):
+        st = self.status[yk_id]
+        return {"status": st[0], "paid_kop": st[1], "method_id": st[2], "card_last4": st[3] if len(st) > 3 else None}
+
+    def create_refund(self, yk_payment_id, amount_kop, description, receipt=None):
+        if self.fail:
+            err, self.fail = self.fail, None
+            raise RuntimeError(err)
+        self.refunds.append((yk_payment_id, amount_kop, description, receipt))
+        return f"rf-{self.prefix}-{len(self.refunds)}", "succeeded"
+
+    def get_refunds(self, yk_payment_id):
+        return [{"id": "x", "status": "succeeded", "amount_kop": a} for p, a, _, _ in self.refunds if p == yk_payment_id]
 
 
 class FakeTG:
@@ -112,7 +129,7 @@ def test_issue_bill():
     assert mcp.created[0][1] == "Футбол 2016 · декабрь · Лёша"
     assert mcp.created[0][2]["customer"]["phone"] == "79001112233"
     assert mcp.created[0][2]["items"][0]["amount"]["value"] == "4000.00"
-    assert mcp.created[0][3] == "optional"
+    assert mcp.created[0][3] == "required"                                         # карта сохранится
     p = pay_row(bill_id, ids["Лёша"])
     assert p["yk_id"] == mcp.yk(1) and p["url"].endswith(mcp.yk(1)) and p["status"] == "pending" and p["payer_tg_id"] == A
     assert links[ids["Петя"]].error == "no_parent" and links[ids["Ваня"]].error == "no_phone"

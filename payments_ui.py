@@ -5,6 +5,8 @@
 import logging
 import threading
 
+import agent
+import agent_ui
 import billing
 import db
 import fmt
@@ -30,12 +32,17 @@ def _section(bill):
 # ---------- после ✅ тренера ----------
 
 def dispatch_bill(bill_id: int, coach_id: int, retry: bool = False) -> None:
-    """Ссылки → письма родителям → отчёт в группе → сводка тренеру. retry — дослать недостающие."""
+    """Ссылки → письма родителям → отчёт в группе → сводка тренеру. retry — дослать недостающие.
+    У кого есть включённая сохранённая карта — ссылку не создаём, а предлагаем тренеру автоплатёж."""
     bill = billing.get_bill(bill_id)
     sec = _section(bill)
     try:
-        links, problems = payments.issue_bill(bill_id, coach_id)
-        members = {m for m, link in links.items() if link.created} if retry else None
+        skip = agent.autopay_pending_members(bill_id)
+        links, problems = payments.issue_bill(bill_id, coach_id, skip)
+        if retry:
+            members = {m for m, link in links.items() if link.created}
+        else:
+            members = {r["member_id"] for r in billing.bill_lines(bill_id)} - skip
         letters, undelivered = send_to_parents(bill_id, members)
         _ask_missing_phones(links)
         post_report(bill_id)
@@ -54,6 +61,10 @@ def dispatch_bill(bill_id: int, coach_id: int, retry: bool = False) -> None:
     if problems:
         markup = {"inline_keyboard": [[{"text": "🔁 Создать недостающие ссылки", "callback_data": f"b:{bill_id}:retry"}]]}
     _dm(sec["owner_tg_id"], text, markup)
+    if skip:
+        pid, created = agent.propose(sec["id"], "autopay", {"bill_id": bill_id})
+        if created:
+            agent_ui.send_proposal(pid)
 
 
 def _dm(tg_id: int, text: str, markup=None) -> bool:
@@ -67,7 +78,7 @@ def _dm(tg_id: int, text: str, markup=None) -> bool:
 
 def parent_message(bill, rows: list, heading: str) -> tuple[str, dict | None, bool]:
     """Текст с расшифровкой по детям + url-кнопки неоплаченных. → (текст, клавиатура, нужен_телефон)."""
-    lines, buttons, need_phone = [heading, ""], [], False
+    lines, buttons, need_phone, saves_card = [heading, ""], [], False, False
     for r in rows:
         text = f"{billing.line_text(r['line'])} → {fmt.rub(r['amount_kop'])}"
         pay = r["payment"]
@@ -75,21 +86,25 @@ def parent_message(bill, rows: list, heading: str) -> tuple[str, dict | None, bo
             text += " — платить не нужно"
         elif pay is not None and pay["status"] == "succeeded":
             text += " ✅ оплачено"
+        elif pay is not None and pay["autopay"]:
+            text += " ⏳ списываем с сохранённой карты"
         elif pay is not None and pay["url"]:
             text += " ⏳ не оплачено"
             buttons.append([{"text": f"Оплатить: {r['name']} — {fmt.rub(r['amount_kop'])}", "url": pay["url"]}])
+            saves_card = saves_card or not payments.autopay_opted_out(r["member_id"], pay["payer_tg_id"])
         else:
             text += f" — {r.get('why') or 'ссылка пока не готова'}"
             need_phone = need_phone or r.get("error") == "no_phone"
         lines.append(text)
     if buttons:
-        lines += ["", "Оплата по кнопке — картой или через СБП, чек придёт на телефон. "
-                      "«Сохранить карту» на странице оплаты — по желанию: тогда следующие месяцы можно будет "
-                      "списывать без ссылки, но только после подтверждения тренера."]
+        lines += ["", "Оплата по кнопке, чек придёт на телефон."]
+        if saves_card:
+            lines.append("Карта сохранится для оплаты следующих месяцев — списание только после подтверждения "
+                         "тренера. Отключить: /autopay off")
     return "\n".join(lines), ({"inline_keyboard": buttons} if buttons else None), need_phone
 
 
-def send_to_parents(bill_id: int, members: set | None = None) -> tuple[int, list]:
+def send_to_parents(bill_id: int, members: set | None = None, heading: str | None = None) -> tuple[int, list]:
     """Каждому родителю — одно сообщение про всех его детей. members — только эти дети (досылка)."""
     bill = billing.get_bill(bill_id)
     sec = _section(bill)
@@ -103,7 +118,7 @@ def send_to_parents(bill_id: int, members: set | None = None) -> tuple[int, list
             names[g["tg_id"]] = g["name"] or str(g["tg_id"])
     letters, undelivered = 0, []
     for tg_id, rows in by_parent.items():
-        text, markup, _ = parent_message(bill, rows, f"Счёт «{sec['title']}» за {_month(bill)}:")
+        text, markup, _ = parent_message(bill, rows, heading or f"Счёт «{sec['title']}» за {_month(bill)}:")
         if _dm(tg_id, text, markup):
             letters += 1
         else:
@@ -178,7 +193,16 @@ def _poll_loop() -> None:
 def handle_event(kind: str, payment, paid_kop) -> None:
     bill = billing.get_bill(payment["ref_id"]) if payment["kind"] == "bill" else None
     month = _month(bill) if bill else ""
-    if kind == "succeeded":
+    if kind == "succeeded" and payment["autopay"]:
+        card = db.one("SELECT title FROM saved_methods WHERE member_id = ? AND payer_tg_id = ?",
+                      (payment["member_id"], payment["payer_tg_id"]))
+        card_text = f"с карты {card['title']}" if card and card["title"] else "с сохранённой карты"
+        _dm(payment["payer_tg_id"], f"Списали {fmt.rub(paid_kop)} {card_text}"
+                                    f"{' за ' + month if month else ''} ({payment['name']}), чек на телефон. "
+                                    f"Отключить автоплатёж: /autopay off")
+        if bill:
+            post_report(bill["id"])
+    elif kind == "succeeded":
         for g in payments.guardians(payment["member_id"]):
             _dm(g["tg_id"], f"✅ Оплата получена: {payment['name']}{', ' + month if month else ''} — "
                             f"{fmt.rub(paid_kop)}. Чек придёт на телефон.")
@@ -188,8 +212,25 @@ def handle_event(kind: str, payment, paid_kop) -> None:
         sec = db.one("SELECT * FROM sections WHERE id = ?", (payment["section_id"],))
         _dm(sec["owner_tg_id"], f"⚠️ {payment['name']}{', ' + month if month else ''}: оплачено {fmt.rub(paid_kop)} "
                                 f"вместо {fmt.rub(payment['amount_kop'])}. Проверьте в личном кабинете ЮKassa.")
+    elif kind == "canceled" and payment["autopay"] and bill:
+        autopay_fallback(bill["id"], payment["member_id"], "ЮKassa отклонила списание")
     elif kind == "canceled":
         log.info("Платёж %s отменён — при следующем запросе будет новая ссылка", payment["yk_id"])
+
+
+def autopay_fallback(bill_id: int, member_id: int, why: str) -> None:
+    """Автоплатёж не прошёл → обычная ссылка родителю и строка тренеру."""
+    bill = billing.get_bill(bill_id)
+    sec = _section(bill)
+    link = payments.ensure_link(bill_id, member_id)
+    name = db.one("SELECT name FROM members WHERE id = ?", (member_id,))["name"]
+    if link.payment is not None:
+        send_to_parents(bill_id, {member_id}, heading=f"Списать с сохранённой карты не получилось ({why}). "
+                                                      f"Оплатите, пожалуйста, по ссылке — «{sec['title']}» "
+                                                      f"за {_month(bill)}:")
+        _dm(sec["owner_tg_id"], f"{name}: автоплатёж не прошёл ({why}) — отправил родителю ссылку.")
+    else:
+        _dm(sec["owner_tg_id"], f"{name}: автоплатёж не прошёл ({why}), ссылку создать не вышло — {link.text}")
 
 
 # ---------- «Сколько за декабрь?», «Я оплатила?» ----------

@@ -2,10 +2,12 @@
 import logging
 import re
 
+import agent_ui
 import billing
 import bills_ui
 import db
 import onboarding
+import payments
 import section
 import tg
 
@@ -71,6 +73,20 @@ def _owner_section(message: dict):
         _reply(message, "Эту команду может вызвать только тренер секции.")
         return None
     return sec
+
+
+def _coach_section(message: dict, cmd: str, not_coach: str):
+    """Секция тренера: в группе — её секция (если вызвал владелец), в личке — единственная его секция."""
+    if _is_group(message):
+        return _owner_section(message)
+    own = db.q("SELECT * FROM sections WHERE owner_tg_id = ? ORDER BY id", (message["from"]["id"],))
+    if not own:
+        _reply(message, not_coach)
+        return None
+    if len(own) > 1:
+        _reply(message, f"У вас несколько секций — вызовите /{cmd} в группе нужной.")
+        return None
+    return own[0]
 
 
 # ---------- команды ----------
@@ -159,19 +175,9 @@ def show_section(message: dict, args: str) -> None:
 def bill(message: dict, args: str) -> None:
     """/bill [ГГГГ-ММ] — в группе секции или в личке тренера."""
     user_id = message["from"]["id"]
-    if _is_group(message):
-        sec = _owner_section(message)
-        if sec is None:
-            return
-    else:
-        own = db.q("SELECT * FROM sections WHERE owner_tg_id = ? ORDER BY id", (user_id,))
-        if not own:
-            _reply(message, "Счёт может запросить только тренер секции.")
-            return
-        if len(own) > 1:
-            _reply(message, "У вас несколько секций — вызовите /bill в группе нужной.")
-            return
-        sec = own[0]
+    sec = _coach_section(message, "bill", "Счёт может запросить только тренер секции.")
+    if sec is None:
+        return
     try:
         answer = bills_ui.send_bill(sec, args.split()[0] if args else None, user_id)
     except billing.BillError as e:
@@ -184,6 +190,46 @@ def bill(message: dict, args: str) -> None:
         return
     if _is_group(message):
         _reply(message, answer)
+
+
+@command("agent")
+def agent_cmd(message: dict, args: str) -> None:
+    """/agent — тренеру в личку: нерешённые предложения агента (возвраты, напоминания, автоплатёж)."""
+    sec = _coach_section(message, "agent", "Это команда тренера секции.")
+    if sec is None:
+        return
+    try:
+        n = agent_ui.agent_command(sec)
+    except tg.TelegramError as e:
+        log.info("Личка тренеру недоступна: %s", e)
+        _reply(message, f"Не могу написать вам в личку. Откройте https://t.me/{BOT_USERNAME}, "
+                        f"нажмите «Старт» и повторите /agent.")
+        return
+    if _is_group(message):
+        _reply(message, f"Предложений: {n} — у вас в личке." if n else "Предложений нет.")
+
+
+@command("autopay")
+def autopay(message: dict, args: str) -> None:
+    """/autopay off|on — родитель в личке отключает/включает списание с сохранённой карты."""
+    if _is_group(message):
+        _reply(message, "Автоплатёж настраивается в личке со мной: /autopay off")
+        return
+    user_id = message["from"]["id"]
+    arg = (args or "").strip().lower()
+    cards = db.q("SELECT s.enabled, s.title, m.name FROM saved_methods s JOIN members m ON m.id = s.member_id "
+                 "WHERE s.payer_tg_id = ? ORDER BY m.name", (user_id,))
+    if not cards:
+        _reply(message, "Сохранённых карт нет — автоплатёж не подключён. Каждый месяц пришлю ссылку на оплату.")
+        return
+    if arg in ("off", "on"):
+        payments.set_autopay(user_id, arg == "on")
+        _reply(message, "Автоплатёж отключён — дальше буду присылать ссылки на оплату." if arg == "off" else
+                        "Автоплатёж включён: списание только после подтверждения тренера. Отключить: /autopay off")
+        return
+    state = "\n".join(f"{c['name']}: {'включён' if c['enabled'] else 'отключён'}"
+                      f"{' (карта ' + c['title'] + ')' if c['title'] else ''}" for c in cards)
+    _reply(message, f"Автоплатёж:\n{state}\n\n/autopay off — отключить, /autopay on — включить.")
 
 
 @command("start")

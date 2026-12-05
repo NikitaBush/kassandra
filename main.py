@@ -7,6 +7,7 @@
 import logging
 import time
 
+import agent_ui
 import callbacks
 import commands
 import config
@@ -73,6 +74,7 @@ def main() -> None:
     commands.BOT_USERNAME = me.get("username", "")
     log.info("Бот @%s запущен, жду апдейты", commands.BOT_USERNAME)
     payments_ui.start_poller()
+    agent_ui.start_scanner()
     try:
         run()
     except KeyboardInterrupt:

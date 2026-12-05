@@ -15,6 +15,7 @@ import callbacks
 import commands
 import db
 import fmt
+import agent_ui
 import llm_parse
 import onboarding
 import payments_ui
@@ -292,6 +293,7 @@ def on_coach_decision(cq: dict, rest: str) -> None:
         verb = "отменено" if len(days) == 1 else "отменены"
         tg.send(sec["chat_id"], f"{noun} {days_text} {verb}. В счёт за месяц не войдёт.")
         _append_to_message(cq, "✅ Отменил и написал в группу.")
+        agent_ui.after_cancel(sec["id"], days)      # уже оплачено? → предложит тренеру возврат
     elif row["kind"] == "collection":
         c = db.one("SELECT * FROM collections WHERE id = ?", (payload["collection_id"],))
         text = f"Сбор «{c['title']}»: {fmt.rub(c['amount_kop'])} с человека"
