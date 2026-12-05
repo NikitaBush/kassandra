@@ -163,6 +163,11 @@ CASES = [
     (34, "T", "В понедельник 14-го тренировки не будет", cancel([WD(0)]), ("confirm_cancel", frozenset({"2026-12-14"}))),
     (35, "T", "В среду 14-го тренировки не будет", cancel([WD(2)]), ("ask_coach", None)),
     (36, "T", "В понедельник тренировки не будет", cancel([WD(0)]), ("confirm_cancel", frozenset({"2026-12-07"}))),
+    # Вопрос — про оплату, только если в тексте есть слова про деньги. Эталон 37 — как в живом сбое случая 21:
+    # LLM ответила question, но без слов про деньги Python всё равно молчит.
+    (37, "B", "А света в зале не будет?", question("amount"), ("ignore", None)),
+    (38, "B", "А душ в зале работает?", None, ("ignore", None)),
+    (39, "B", "Сколько платить за январь?", question("amount", 1), ("answer_bill", ("amount", "2027-01"))),
 ]
 
 
@@ -268,9 +273,22 @@ def test_dates() -> None:
     assert lp.match_name("Дима Соколов", CHILDREN) == [CHILDREN[3]]
 
 
+def test_question_needs_money_words() -> None:
+    """question без слов про деньги → ignore, даже если LLM так ответила."""
+    ctx = ctx_for("B")
+    q = lp.normalize(question("amount"))
+    for text in ("А света в зале не будет?", "А душ в зале работает?", "Раздевалка открыта?"):
+        assert lp.resolve(q, ctx, text).action == "ignore", text
+    for text in ("Сколько платить за январь?", "Я уже оплатила?", "Скиньте номер карты", "Пришлите счёт",
+                 "Это 6 000 ₽?", "А сколько руб?"):
+        assert lp.resolve(q, ctx, text).action == "answer_bill", text
+    assert lp.resolve(q, ctx).action == "answer_bill"                   # без текста — как раньше
+
+
 if __name__ == "__main__":
     live = "--live" in sys.argv
     only = {int(a) for a in sys.argv[1:] if a.isdigit()}
     test_dates()
     test_day_of_month()
+    test_question_needs_money_words()
     sys.exit(run(live, only))

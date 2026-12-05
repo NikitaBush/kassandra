@@ -1,0 +1,29 @@
+name: tests
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+    env:
+      # Только фиктивные значения: офлайн-тесты не ходят в сеть (MCP, Telegram, LLM — заглушки).
+      TG_TOKEN: "000000:fake-telegram-token"
+      YOOKASSA_MCP_TOKEN: "fake-mcp-token"
+      YOOKASSA_SHOP_ID: "000000"
+      PYTHONIOENCODING: "utf-8"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -r requirements.txt
+      - run: python tests/test_parse.py
+      - run: python tests/test_billing.py
+      - run: python tests/test_payments.py
+      - run: python tests/test_agent.py
+      - run: python tests/test_demo.py
+      - run: python tests/test_shop.py
+      - run: python tests/test_ask.py
+      - run: python tests/test_fixes.py
