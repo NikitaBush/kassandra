@@ -2,6 +2,7 @@
 
 Ошибки ввода — SetupError с текстом для человека; при ошибке в БД ничего не пишется.
 """
+import re
 import secrets
 
 import config
@@ -111,7 +112,7 @@ def setup(chat_id: int, owner_tg_id: int, cfg: dict) -> tuple[int, bool]:
         else:
             section_id = row["id"]
             db.run("UPDATE sections SET title = ?, billing_mode = ?, price_kop = ?, "
-                   "yk_shop_id = COALESCE(?, yk_shop_id) WHERE id = ?",
+                   "yk_shop_id = COALESCE(yk_shop_id, ?) WHERE id = ?",
                    (cfg["title"], cfg["billing_mode"], cfg["price_kop"], shop_id, section_id))
             created = False
         db.run("DELETE FROM schedule WHERE section_id = ?", (section_id,))
@@ -123,6 +124,49 @@ def setup(chat_id: int, owner_tg_id: int, cfg: dict) -> tuple[int, bool]:
             "schedule": {fmt.WEEKDAYS[d]: t for d, t in cfg["schedule"].items()},
         })
     return section_id, created
+
+
+# ---------- /shop ----------
+
+SHOP_ID_RE = re.compile(r"^\d{3,12}$")
+# Только имена вида *_MCP_TOKEN: токен уходит Bearer-заголовком на сервер MCP ЮKassa,
+# и другие секреты бота (TG_TOKEN, ANTHROPIC_API_KEY) туда попасть не должны.
+TOKEN_ENV_RE = re.compile(r"^[A-Z][A-Z0-9_]{0,50}MCP_TOKEN$")
+
+
+def looks_like_secret(value: str) -> bool:
+    """Похоже, что прислали сам токен, а не имя переменной."""
+    return len(value) >= 20 and not TOKEN_ENV_RE.match(value)
+
+
+def bind_shop(sec, actor_tg_id: int, shop_id: str, token_env: str, probe) -> int:
+    """/shop: магазин и имя переменной с MCP-токеном → sections. probe(token_env) → число инструментов MCP.
+    → число инструментов. Ошибка — SetupError с понятным текстом (значение токена в нём не бывает)."""
+    if not SHOP_ID_RE.match(shop_id):
+        raise SetupError("ShopID — это число из личного кабинета ЮKassa, например 1234567.")
+    if not TOKEN_ENV_RE.match(token_env):
+        raise SetupError("Второе — имя переменной из .env, заглавными и с окончанием _MCP_TOKEN, "
+                         "например CLIENT2_MCP_TOKEN. Сам токен в чат не пишите.")
+    if not config.env(token_env):
+        raise SetupError(f"Переменной {token_env} нет в окружении бота. Добавьте её в .env на сервере "
+                         f"и перезапустите бота, потом повторите /shop.")
+    if token_env != "YOOKASSA_MCP_TOKEN":
+        other = db.one("SELECT id FROM sections WHERE mcp_token_env = ? AND owner_tg_id <> ?",
+                       (token_env, sec["owner_tg_id"]))
+        if other is not None:
+            raise SetupError(f"Переменная {token_env} уже привязана к секции другого тренера.")
+    try:
+        n_tools = probe(token_env)
+    except Exception as e:
+        token = config.env(token_env)
+        raise SetupError(f"MCP ЮKassa с токеном из {token_env} не ответил: "
+                         f"{str(e).replace(token, '<TOKEN>') if token else e}") from None
+    db.run("UPDATE sections SET yk_shop_id = ?, mcp_token_env = ? WHERE id = ?", (shop_id, token_env, sec["id"]))
+    db.audit("shop_bound", sec["id"], actor_tg_id, {"shop_id": shop_id, "token_env": token_env,
+                                                    "previous_shop_id": sec["yk_shop_id"],
+                                                    "previous_token_env": sec["mcp_token_env"],
+                                                    "mcp_tools": n_tools})
+    return n_tools
 
 
 def kids_outside_schedule(section_id: int) -> list[str]:
@@ -245,7 +289,7 @@ def summary(section_id: int) -> str:
     if s["billing_mode"] == "per_session":
         lines.append("Пропуск с предупреждением: " + ("вычитается" if s["skip_warned"] else "не вычитается")
                      + "; без предупреждения: " + ("вычитается" if s["skip_unwarned"] else "решает тренер"))
-    lines.append(f"Магазин ЮKassa: {s['yk_shop_id'] or 'не указан'}")
+    lines.append(f"Магазин ЮKassa: {s['yk_shop_id'] or 'не указан'} · токен MCP — переменная {s['mcp_token_env']}")
     kids = members(section_id)
     lines.append(f"\nДети ({len(kids)}):" if kids else "\nДетей пока нет — добавьте: /kids Лёша:Пн,Ср; Маша")
     for m in kids:

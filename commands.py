@@ -6,6 +6,7 @@ import agent_ui
 import billing
 import bills_ui
 import db
+import mcp_client
 import demo
 import onboarding
 import payments
@@ -174,6 +175,37 @@ def show_section(message: dict, args: str) -> None:
     if sec is None:
         return
     _reply(message, section.summary(sec["id"]))
+
+
+@command("shop")
+def shop(message: dict, args: str) -> None:
+    """/shop <ShopID> <ИМЯ_ПЕРЕМЕННОЙ> — свой магазин ЮKassa. Токен — в .env на сервере, в чат только имя."""
+    parts = (args or "").split()
+    if len(parts) > 1 and section.looks_like_secret(parts[1]):
+        # Похоже, прислали сам токен: убираем сообщение из чата (нужны права админа) и не повторяем его в ответе.
+        try:
+            tg.call("deleteMessage", {"chat_id": message["chat"]["id"], "message_id": message["message_id"]})
+            removed = "Сообщение удалил."
+        except tg.TelegramError:
+            removed = "Удалите это сообщение сами."
+        _reply(message, f"Похоже, это сам токен — в чат его писать нельзя. {removed} "
+                        f"Перевыпустите токен в ЮKassa, положите его в .env на сервере под именем вроде "
+                        f"CLIENT2_MCP_TOKEN и пришлите /shop <ShopID> CLIENT2_MCP_TOKEN.")
+        return
+    sec = _owner_section(message)
+    if sec is None:
+        return
+    if len(parts) != 2:
+        _reply(message, "Формат: /shop <ShopID> <имя переменной из .env>\n"
+                        "Пример: /shop 1234567 CLIENT2_MCP_TOKEN\n"
+                        "Сам токен кладётся в .env на сервере, в чат пишется только имя переменной.")
+        return
+    try:
+        n = section.bind_shop(sec, message["from"]["id"], parts[0], parts[1], mcp_client.probe)
+    except section.SetupError as e:
+        _reply(message, str(e))
+        return
+    _reply(message, f"Магазин {parts[0]} подключён, инструментов MCP: {n}")
 
 
 @command("bill")

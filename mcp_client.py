@@ -378,6 +378,26 @@ def get_client(token_env: str = DEFAULT_TOKEN_ENV) -> McpClient:
     return client
 
 
+def probe(token_env: str) -> int:
+    """Проверка токена магазина: initialize + tools/list новым клиентом. → число инструментов.
+    Ошибка — McpError без значения токена в тексте."""
+    token = config.env(token_env)
+    if not token:
+        raise McpError(f"переменной {token_env} нет в окружении бота")
+    client = McpClient(config.YOOKASSA_MCP_URL, token)
+    try:
+        client.connect()
+    except (McpError, requests.RequestException) as e:
+        raise McpError(str(e).replace(token, "<TOKEN>")) from None
+    finally:
+        if client._http:
+            client._http.close()
+    missing = [t for t in REQUIRED_TOOLS if t not in client.tools]
+    if missing:
+        raise McpError(f"MCP ответил, но нет нужных инструментов: {', '.join(missing)}")
+    return len(client.tools)
+
+
 def for_section(section_id: int) -> McpClient:
     import db
     row = db.one("SELECT mcp_token_env FROM sections WHERE id = ?", (section_id,))
