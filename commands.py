@@ -411,6 +411,10 @@ def start(message: dict, args: str) -> None:
     if args.startswith("i") and len(args) > 1:
         onboarding.start_invite(message, args[1:])
         return
-    _reply(message, "Здравствуйте! Я Кассандра — помощник детской секции: пропуски, счета и оплата.\n"
+    if args == "demo":                       # t.me/<бот>?start=demo — сразу в демо (лимит DEMO_RESET тот же)
+        demo_cmd(message, "")
+        return
+    _reply(message, "Попробовать за 2 минуты: /demo — личная демо-секция, ничего настраивать не надо.\n"
+                    "Здравствуйте! Я Кассандра — помощник детской секции: пропуски, счета и оплата.\n"
                     "Родителям: откройте ссылку-приглашение от тренера.\n"
                     "Тренерам: добавьте меня в группу секции и вызовите там /setup.")

@@ -111,8 +111,34 @@ def keyboard_steps(today: date | None = None) -> list[tuple[str, str]]:
 
 
 def keyboard_text(label: str, today: date | None = None) -> str | None:
-    """Подпись кнопки нижней клавиатуры → текст шага (точное совпадение) или None."""
-    return dict(keyboard_steps(today)).get(label)
+    """Подпись кнопки нижней клавиатуры → текст шага на сегодня или None.
+    Узнаём по первому эмодзи (1️⃣…6️⃣, 🔄, ❓), а не по всей подписи: клавиатура со вчерашней датой тоже работает."""
+    items = keyboard_steps(today)
+    marks = [lbl.split(" ", 1)[0] for lbl, _ in items]
+    first = (label or "").strip().split(" ", 1)[0]
+    return items[marks.index(first)][1] if first in marks else None
+
+
+def fallback_parse(text: str, ctx) -> dict | None:
+    """LLM недоступна: точные тексты шагов 1 и 3 сценария → parsed таким же, каким его вернула бы модель.
+    Любой другой текст → None (обычная ошибка разбора)."""
+    import llm_parse  # здесь: demo нужен и там, где разбор не используется
+    texts = [t for _, t in steps(ctx.today)]
+    text = (text or "").strip()
+    empty = {"children": [], "dates": [], "range": None, "reason": None, "collection": None, "question": None,
+             "confidence": 0.95, "ambiguity": None}
+    if text == texts[0]:
+        masha = next((c for c in ctx.children if c.name == "Маша"), None)
+        if masha is None:
+            return None
+        data = {**empty, "type": "absence", "children": [{"child_id": masha.id, "as_written": "Маши"}],
+                "dates": [{"kind": "weekday", "weekday": 2}]}
+    elif text == texts[2]:
+        mon, _ = step_dates(ctx.today)
+        data = {**empty, "type": "cancellation", "dates": [{"kind": "date", "day": mon.day, "month": None}]}
+    else:
+        return None
+    return llm_parse.normalize(data)
 
 
 def keyboard(today: date | None = None) -> dict:

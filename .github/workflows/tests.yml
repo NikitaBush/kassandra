@@ -31,3 +31,4 @@ jobs:
       - run: python tests/test_invite.py
       - run: python tests/test_network.py
       - run: python tests/test_ux.py
+      - run: python tests/test_defense.py

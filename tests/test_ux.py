@@ -178,7 +178,8 @@ def test_demo_keyboard_layout_and_dates():
     assert steps[2] == "В понедельник 7-го тренировки не будет" and steps[3] == "/bill 2027-01"
     jan = date(2027, 1, 30)                                                   # другой месяц — другие подписи
     assert [b["text"] for b in demo.keyboard(jan)["keyboard"][1]] == ["3️⃣ Отмена Пн 1 фев", "4️⃣ Февраль: автоплатёж"]
-    assert demo.keyboard_text("2️⃣ Счёт за январь", jan) == "/bill" and demo.keyboard_text("1️⃣ пропуск маши") is None
+    assert demo.keyboard_text("2️⃣ Счёт за январь", jan) == "/bill" and demo.keyboard_text("пропуск маши") is None
+    assert demo.keyboard_text("1️⃣ пропуск маши") == steps[0]                # узнаём по эмодзи, а не по подписи
     scen = demo.scenario(section.by_chat(JURY["id"])["id"] if section.by_chat(JURY["id"]) else start_demo(), True, sat)
     assert f"«{steps[2]}»" in scen and f"4. {steps[3]}" in scen
     assert "Сценарий — кнопками внизу экрана ▾ (оплата — вручную, по кнопке в счёте)" in scen

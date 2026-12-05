@@ -4,11 +4,13 @@
 Группа с настроенной секцией: фильтр → LLM в отдельном потоке (polling не ждёт) → actions.
 Пока LLM думает — «печатает…» в группе. Каждый ответ LLM — в llm_log, без текста сообщения.
 """
+import json
 import logging
 import threading
 
 import actions
 import db
+import demo
 import llm_parse
 import onboarding
 import ratelimit
@@ -64,10 +66,18 @@ def _work(message: dict, sec) -> None:
             try:
                 parsed, raw, latency = llm_parse.understand(message.get("text", ""), ctx)
             except llm_parse.LLMError as e:
+                # Демо: точные шаги сценария 1 и 3 разбираем по шаблону — жюри не застрянет без LLM.
+                parsed = demo.fallback_parse(message.get("text", ""), ctx) if demo.is_demo(sec) else None
                 db.run("INSERT INTO llm_log (chat_id, tg_msg_id, raw_json, action, latency_ms) VALUES (?, ?, ?, ?, ?)",
-                       (chat_id, msg_id, None, "error", None))
+                       (chat_id, msg_id, json.dumps(parsed, ensure_ascii=False, default=str) if parsed else None,
+                        "fallback" if parsed else "error", None))
                 stop.set()
-                actions.llm_failed(sec, message, ctx, str(e))
+                if parsed is None:
+                    actions.llm_failed(sec, message, ctx, str(e))
+                    return
+                log.warning("Сообщение %s: LLM недоступна (%s) — шаг демо по шаблону", msg_id, e)
+                tg.send(chat_id, "ИИ сейчас недоступен — шаг сценария разобран по шаблону.")
+                actions.execute(llm_parse.resolve(parsed, ctx, message.get("text", "")), parsed, sec, message, ctx)
                 return
             result = llm_parse.resolve(parsed, ctx, message.get("text", ""))
             db.run("INSERT INTO llm_log (chat_id, tg_msg_id, raw_json, action, latency_ms) VALUES (?, ?, ?, ?, ?)",
