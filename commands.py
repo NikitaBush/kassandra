@@ -12,6 +12,7 @@ import demo
 import mcp_client
 import onboarding
 import payments
+import ratelimit
 import section
 import tg
 
@@ -220,10 +221,20 @@ def ask_cmd(message: dict, args: str) -> None:
     if not question:
         _reply(message, "Например: /ask кто не оплатил декабрь и были ли возвраты?")
         return
-    coach = sec["owner_tg_id"]
+    coach, user_id = sec["owner_tg_id"], message["from"]["id"]
+    # 1 вопрос одновременно на человека и 2 процесса claude на весь бот — без очереди.
+    if not ratelimit.ASK_SLOTS.acquire(user_id):
+        _reply(message, "Я ещё думаю над прошлым вопросом, подождите")
+        return
+    if not ratelimit.ASK_HOURLY.hit(user_id):
+        ratelimit.ASK_SLOTS.release(user_id)
+        minutes = -(-ratelimit.ASK_HOURLY.retry_in(user_id) // 60)
+        _reply(message, f"Не больше {ratelimit.ASK_HOURLY.limit} вопросов в час — следующий можно через {minutes} мин.")
+        return
     try:
         tg.send(coach, "Смотрю в ЮKassa…")
     except tg.TelegramError:
+        ratelimit.ASK_SLOTS.release(user_id)
         _reply(message, f"Не могу написать вам в личку. Откройте https://t.me/{BOT_USERNAME}, "
                         f"нажмите «Старт» и повторите /ask.")
         return
@@ -232,16 +243,22 @@ def ask_cmd(message: dict, args: str) -> None:
 
     def work():
         try:
-            answer = ask.ask(sec, question, message["from"]["id"])
+            answer = ask.ask(sec, question, user_id)
         except Exception:
             log.exception("/ask")
             answer = "Не получилось ответить — посмотрите лог бота."
+        finally:
+            ratelimit.ASK_SLOTS.release(user_id)
         try:
             tg.send(coach, answer)
         except tg.TelegramError as e:
             log.warning("/ask: личка: %s", e)
 
-    threading.Thread(target=work, daemon=True, name="ask").start()
+    try:
+        threading.Thread(target=work, daemon=True, name="ask").start()
+    except Exception:
+        ratelimit.ASK_SLOTS.release(user_id)
+        raise
 
 
 @command("bill")
@@ -287,6 +304,10 @@ def demo_cmd(message: dict, args: str) -> None:
     """/demo в личке — своя демо-секция (тренер + родитель всех детей). Повторно — сброс."""
     if _is_group(message):
         _reply(message, f"Демо запускается в личке: откройте https://t.me/{BOT_USERNAME} и напишите /demo")
+        return
+    if not ratelimit.DEMO_RESET.hit(message["from"]["id"]):
+        _reply(message, f"Демо только что сброшено — повторить можно через "
+                        f"{ratelimit.DEMO_RESET.retry_in(message['from']['id'])} с.")
         return
     sid, created, need_phone = demo.start(message["from"])
     _reply(message, demo.scenario(sid, created))

@@ -2,12 +2,16 @@
 
 Ошибки ввода — SetupError с текстом для человека; при ошибке в БД ничего не пишется.
 """
+import logging
 import re
 import secrets
 
 import config
 import db
 import fmt
+import mcp_client
+
+log = logging.getLogger(__name__)
 
 MODES = {
     "per_session": "per_session", "занятие": "per_session", "за занятие": "per_session", "разово": "per_session",
@@ -159,8 +163,9 @@ def bind_shop(sec, actor_tg_id: int, shop_id: str, token_env: str, probe) -> int
         n_tools = probe(token_env)
     except Exception as e:
         token = config.env(token_env)
-        raise SetupError(f"MCP ЮKassa с токеном из {token_env} не ответил: "
-                         f"{str(e).replace(token, '<TOKEN>') if token else e}") from None
+        log.warning("/shop %s: %s", token_env, str(e).replace(token, "<TOKEN>") if token else e)
+        text = str(e).replace(token, "<TOKEN>") if token else str(e)
+        raise SetupError(f"MCP ЮKassa с токеном из {token_env} не ответил: {mcp_client.short_error(text)}") from None
     db.run("UPDATE sections SET yk_shop_id = ?, mcp_token_env = ? WHERE id = ?", (shop_id, token_env, sec["id"]))
     db.audit("shop_bound", sec["id"], actor_tg_id, {"shop_id": shop_id, "token_env": token_env,
                                                     "previous_shop_id": sec["yk_shop_id"],

@@ -11,6 +11,7 @@ import actions
 import db
 import llm_parse
 import onboarding
+import ratelimit
 import section
 import tg
 
@@ -32,6 +33,11 @@ def handle(message: dict) -> None:
         return
     sec = section.by_chat(chat["id"])
     if sec is None or not llm_parse.prefilter(message.get("text", "")):
+        return
+    user_id = message.get("from", {}).get("id")
+    if not ratelimit.PARSE_MINUTE.hit(user_id):        # 6 сообщений в минуту на человека — дальше молча
+        log.info("Разбор: лимит %d/мин для %s — сообщение %s пропущено",
+                 ratelimit.PARSE_MINUTE.limit, user_id, message.get("message_id"))
         return
     threading.Thread(target=_work, args=(message, sec), daemon=True, name=f"parse-{message['message_id']}").start()
 

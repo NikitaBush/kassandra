@@ -11,6 +11,7 @@ import billing
 import callbacks
 import db
 import fmt
+import mcp_client
 import payments
 import payments_ui
 import tg
@@ -83,7 +84,7 @@ def _execute(row, sec, coach_id: int, approve: bool, cq: dict) -> None:
         line = EXECUTORS[row["kind"]](row, sec, coach_id, approve)
     except Exception as e:
         log.exception("Предложение %s", row["id"])
-        line = f"⚠️ Не получилось: {e}"
+        line = f"⚠️ Не получилось: {mcp_client.short_error(e)}"
     _append(cq, line)
 
 
@@ -153,20 +154,24 @@ def _autopay(row, sec, coach_id: int, approve: bool) -> str:
         payments_ui.send_to_parents(bill_id, members)
         payments_ui.post_report(bill_id)
         return "✏️ Не списываю — отправил родителям обычные ссылки."
-    ok, failed = [], []
+    ok, failed, unknown = [], [], []
     for c in candidates:
         link = payments.charge_saved(bill_id, c["member_id"], coach_id)
         if link.payment is not None:
             ok.append(c["name"])
+        elif link.error == "unknown":
+            unknown.append(link.text)                   # ссылку не шлём: деньги могли уже списаться
         else:
             failed.append(c["name"])
             payments_ui.autopay_fallback(bill_id, c["member_id"], link.text.split(" — ", 1)[-1])
     payments_ui.post_report(bill_id)
     out = (f"✅ Списываю за {payments_ui._month(bill)}: {', '.join(ok)} — подтверждение ЮKassa придёт само, "
-           f"родителям напишу." if ok else "Списывать некому.")
+           f"родителям напишу." if ok else "" if failed or unknown else "Списывать некому.")
     if failed:
         out += f"\n⚠️ Не вышло: {', '.join(failed)} — отправил им обычные ссылки."
-    return out
+    if unknown:
+        out += "\n❓ " + "\n❓ ".join(unknown)
+    return out.strip()
 
 
 EXECUTORS = {"refund": _refund, "remind": _remind, "autopay": _autopay}

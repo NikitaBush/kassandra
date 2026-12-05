@@ -35,6 +35,31 @@ class McpError(Exception):
     """Ошибка MCP: JSON-RPC error или результат с isError. Текст — полный ответ сервера."""
 
 
+class McpUnknownOutcome(McpError):
+    """Запрос на запись (create_*) ушёл на сервер, а ответа нет: деньги могли списаться. Повторять нельзя."""
+
+
+class _SessionExpired(requests.ConnectionError):
+    """404 на нашу сессию: сервер запрос не выполнил — повтор безопасен."""
+
+
+class _NoAnswer(McpError):
+    """Поток SSE закрылся без ответа на наш id."""
+
+
+ERROR_LIMIT = 200
+
+
+def short_error(e) -> str:
+    """Текст ошибки для Telegram: не длиннее 200 символов. Полный — только в лог."""
+    text = str(e)
+    return text if len(text) <= ERROR_LIMIT else text[:ERROR_LIMIT - 1] + "…"
+
+
+def _is_read(tool: str) -> bool:
+    return tool.startswith("get_")
+
+
 # ---------- деньги ----------
 
 def kop_to_str(kop: int) -> str:
@@ -81,7 +106,7 @@ class McpClient:
             if sid:
                 self._session_id = sid
             if resp.status_code == 404 and self._session_id:
-                raise requests.ConnectionError("MCP: сессия истекла (404)")
+                raise _SessionExpired("MCP: сессия истекла (404)")
             if resp.status_code >= 400:
                 raise McpError(f"HTTP {resp.status_code} от MCP на {payload.get('method')}: {resp.text}")
             if expect_id is None:
@@ -117,7 +142,7 @@ class McpClient:
             msg = json.loads("\n".join(data_lines))
             if msg.get("id") == expect_id:
                 return msg
-        raise McpError(f"Поток SSE закрылся без ответа на id={expect_id}")
+        raise _NoAnswer(f"Поток SSE закрылся без ответа на id={expect_id}")
 
     def _rpc(self, method: str, params: dict | None = None) -> dict:
         self._id += 1
@@ -171,19 +196,33 @@ class McpClient:
     # --- вызов инструмента ---
 
     def call_tool(self, name: str, arguments: dict):
-        """tools/call с одним повтором и переподключением при сетевой ошибке. Возвращает данные результата."""
+        """tools/call с переподключением. Возвращает данные результата.
+        Повтор: для чтения (get_*) — при любой сетевой ошибке; для записи (create_*) — только если запрос точно
+        не дошёл до сервера (сбой при подключении, ConnectTimeout, 404 истёкшей сессии). Иначе — McpUnknownOutcome."""
         with self._lock:
             for attempt in (1, 2):
+                sent = False
                 try:
                     if self._http is None:
                         self.connect()
+                    sent = True
                     result = self._rpc("tools/call", {"name": name, "arguments": arguments})
                     break
+                except _NoAnswer as e:
+                    self._http = None
+                    if not _is_read(name):
+                        raise McpUnknownOutcome(f"MCP {name}: неизвестный исход — {e}") from None
+                    raise
                 except requests.RequestException as e:
+                    self._http = None
+                    not_delivered = not sent or isinstance(e, (requests.ConnectTimeout, _SessionExpired))
+                    if not _is_read(name) and not not_delivered:
+                        log.error("MCP %s: запрос ушёл, ответа нет (%s) — повторять нельзя", name, e)
+                        raise McpUnknownOutcome(f"MCP {name}: неизвестный исход — запрос ушёл, "
+                                                f"ответа нет ({type(e).__name__})") from None
                     if attempt == 2:
                         raise McpError(f"MCP {name}: сеть недоступна после повтора: {e}") from None
                     log.warning("MCP %s: сетевая ошибка (%s) — переподключаюсь и повторяю", name, e)
-                    self._http = None
         if result.get("isError"):
             raise McpError(f"MCP {name} вернул ошибку: {_result_text(result)}")
         return _result_data(result)

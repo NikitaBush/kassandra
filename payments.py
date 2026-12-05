@@ -70,7 +70,7 @@ def ensure_link(bill_id: int, member_id: int) -> Link:
         return Link(error="nothing", text=f"{line['name']}: 0 ₽ — платить не нужно")
     with db.transaction():
         db.run("DELETE FROM payments WHERE kind = 'bill' AND ref_id = ? AND member_id = ? AND yk_id IS NULL "
-               "AND status = 'pending' AND created_at < datetime('now', ?)",
+               "AND status = 'pending' AND autopay = 0 AND created_at < datetime('now', ?)",
                (bill_id, member_id, f"-{STALE_MINUTES} minutes"))
         existing = active_payment("bill", bill_id, member_id)
         if existing is not None:
@@ -107,7 +107,7 @@ def ensure_link(bill_id: int, member_id: int) -> Link:
         db.run("DELETE FROM payments WHERE id = ?", (pid,))
         db.audit("payment_failed", sec["id"], None, {"bill_id": bill_id, "member_id": member_id, "error": str(e)})
         log.error("create_payment %s: %s", desc, e)
-        return Link(error="failed", text=f"{line['name']}: ЮKassa не создала платёж — {e}")
+        return Link(error="failed", text=f"{line['name']}: ЮKassa не создала платёж — {mcp_client.short_error(e)}")
     # Статус ведёт поллер: даже мгновенный succeeded он увидит как переход и разошлёт уведомления.
     status = "waiting_for_capture" if status == "waiting_for_capture" else "pending"
     db.run("UPDATE payments SET yk_id = ?, url = ?, status = ?, save_requested = ?, updated_at = datetime('now') "
@@ -186,12 +186,20 @@ def charge_saved(bill_id: int, member_id: int, actor_tg_id: int | None = None) -
         yk_id, status, _ = _client(sec["id"]).create_payment(
             line["amount_kop"], desc, receipt=mcp_client.make_receipt(line["amount_kop"], desc, phone=method["phone"]),
             payment_method_id=method["yk_method_id"])
+    except mcp_client.McpUnknownOutcome as e:
+        # Деньги могли списаться: строку (yk_id NULL) оставляем — она держит индекс одного активного платежа,
+        # ссылку родителю не шлём, повторно не списываем. Разбирается тренер в кабинете ЮKassa.
+        db.audit("autopay_unknown", sec["id"], actor_tg_id, {"payment_id": pid, "bill_id": bill_id,
+                                                             "member_id": member_id, "error": str(e)})
+        log.error("autopay %s: неизвестный исход: %s", desc, e)
+        return Link(error="unknown", text=f"{line['name']}: ЮKassa не ответила — проверьте платёж в кабинете, "
+                                          f"повторно не списываю")
     except Exception as e:
         db.run("DELETE FROM payments WHERE id = ?", (pid,))
         db.audit("autopay_failed", sec["id"], actor_tg_id, {"bill_id": bill_id, "member_id": member_id,
                                                             "error": str(e)})
         log.error("autopay %s: %s", desc, e)
-        return Link(error="failed", text=f"{line['name']}: списать не получилось — {e}")
+        return Link(error="failed", text=f"{line['name']}: списать не получилось — {mcp_client.short_error(e)}")
     db.run("UPDATE payments SET yk_id = ?, status = ?, updated_at = datetime('now') WHERE id = ?",
            (yk_id, "waiting_for_capture" if status == "waiting_for_capture" else "pending", pid))
     db.audit("autopay_created", sec["id"], actor_tg_id, {"payment_id": pid, "bill_id": bill_id,

@@ -155,10 +155,13 @@ def execute_refund(section_id: int, day: str, actor_tg_id: int) -> list[dict]:
                                                               "amount_kop": r["amount_kop"], "yk_refund_id": refund_id})
             res["ok"] = True
         except Exception as e:
+            unknown = isinstance(e, mcp_client.McpUnknownOutcome)
             db.run("UPDATE refunds SET status = 'failed' WHERE id = ?", (r["id"],))
-            db.audit("refund_failed", section_id, actor_tg_id, {"refund_id": r["id"], "error": str(e)})
+            db.audit("refund_unknown" if unknown else "refund_failed", section_id, actor_tg_id,
+                     {"refund_id": r["id"], "error": str(e)})
             log.error("refund %s: %s", r["id"], e)
-            res["error"] = str(e)
+            res["error"] = ("ЮKassa не ответила — проверьте в кабинете, повторно не возвращаю" if unknown
+                            else mcp_client.short_error(e))
         out.append(res)
     return out
 

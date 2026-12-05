@@ -10,6 +10,7 @@ import agent_ui
 import billing
 import db
 import fmt
+import mcp_client
 import onboarding
 import payments
 import tg
@@ -48,7 +49,7 @@ def dispatch_bill(bill_id: int, coach_id: int, retry: bool = False) -> None:
         post_report(bill_id)
     except Exception as e:
         log.exception("Отправка счёта %s", bill_id)
-        _dm(sec["owner_tg_id"], f"Не получилось отправить счёт за {_month(bill)}: {e}")
+        _dm(sec["owner_tg_id"], f"Не получилось отправить счёт за {_month(bill)}: {mcp_client.short_error(e)}")
         return
     paid_links = sum(1 for link in links.values() if link.payment is not None)
     text = (f"Счёт за {_month(bill)} {'дослан' if retry else 'отправлен'}: писем родителям {letters}, "

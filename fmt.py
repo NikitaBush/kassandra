@@ -40,15 +40,20 @@ def days_str(days) -> str:
     return ", ".join(WEEKDAYS[d] for d in sorted(days))
 
 
+MAX_RUB = Decimal(1_000_000)        # больше — явно опечатка (100 000 000 коп.)
+
+
 def parse_rub(text: str) -> int | None:
     """'500', '500 ₽', '1 500,50 руб' → копейки. None, если не число."""
     cleaned = re.sub(r"(₽|руб\.?|р\.?)$", "", text.strip().lower()).strip()
     cleaned = cleaned.replace(" ", "").replace(" ", "").replace(",", ".")
     try:
         value = Decimal(cleaned)
+        if not value.is_finite():                       # NaN, sNaN, Infinity
+            return None
+        if value < 0 or value > MAX_RUB or value != value.quantize(Decimal("0.01")):
+            return None
     except InvalidOperation:
-        return None
-    if value < 0 or value != value.quantize(Decimal("0.01")):
         return None
     return int(value * 100)
 

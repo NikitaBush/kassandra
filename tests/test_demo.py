@@ -117,6 +117,8 @@ def test_demo_again_resets():
     sec = section.by_chat(JURY)
     sid = sec["id"]
     db.run("INSERT INTO cancellations (section_id, day) VALUES (?, '2026-12-14')", (sid,))
+    import ratelimit
+    ratelimit.DEMO_RESET._hits.clear()                                            # прошло больше 30 с
     tp.fake_tg.sent.clear()
     say("/demo")
     assert section.by_chat(JURY)["id"] == sid                                     # та же секция
