@@ -12,6 +12,7 @@ import callbacks
 import commands
 import config
 import db
+import demo_ui  # noqa: F401  (кнопки сценария /demo: 'd:')
 import messages
 import onboarding
 import payments_ui
@@ -88,6 +89,7 @@ def main() -> None:
     db.run("DELETE FROM processed_messages WHERE at < datetime('now', '-7 days')")   # повторы приходят в пределах суток
     me = get_me_with_retry()
     commands.BOT_USERNAME = me.get("username", "")
+    commands.setup_menu()
     log.info("Бот @%s запущен, жду апдейты", commands.BOT_USERNAME)
     payments_ui.start_poller()
     agent_ui.start_scanner()

@@ -62,7 +62,9 @@ def test_demo_creates_section_and_scenario():
     texts = [m["text"] for m in sent_to(JURY)]
     scen = texts[0]
     assert scen.startswith("Демо-секция готова.") and "5555 5555 5555 4444" in scen
-    for step in ("1. Напишите «Маши в среду не будет»", "2. /bill", "3. «В понедельник", "4. /bill 20", "5. /agent"):
+    for step in ("1. Напишите «Маши в среду не будет»", "2. /bill", "3. «В понедельник", "4. /bill 20",
+                 "5. /ask пришли чеки по Маше — агент сам достанет чеки из ЮKassa", "6. /report — итоги месяца",
+                 "Ещё: /agent — все предложения агента, которые ждут решения"):
         assert step in scen, step
     assert sent_to(JURY)[1]["reply_markup"]["keyboard"][0][0]["request_contact"] is True   # кнопка телефона
     # Поделился номером — телефон во всех четырёх строках.

@@ -68,6 +68,11 @@ def send(chat_id: int, text: str, reply_to: int | None = None, markup: dict | No
     return call("sendMessage", params)
 
 
+def set_my_commands(commands: list[dict], scope_type: str) -> None:
+    """Меню команд для типа чатов: scope_type — all_private_chats | all_group_chats."""
+    call("setMyCommands", {"commands": commands, "scope": {"type": scope_type}})
+
+
 def typing(chat_id: int) -> None:
     call("sendChatAction", {"chat_id": chat_id, "action": "typing"})
 

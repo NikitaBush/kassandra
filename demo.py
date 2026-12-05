@@ -69,6 +69,29 @@ def _next_monday(today: date) -> date:
     return d
 
 
+def steps(today: date | None = None) -> list[tuple[str, str]]:
+    """Шаги для кнопок под сценарием: (подпись кнопки, текст, который бот «напишет» за пользователя).
+    Даты — те же, что в тексте сценария."""
+    today = today or date.today()
+    nxt = (today.replace(day=28) + timedelta(days=4)).strftime("%Y-%m")
+    mon = _next_monday(today)
+    return [
+        ("▶️ 1. Маши в среду не будет", "Маши в среду не будет"),
+        ("▶️ 2. Счёт /bill", "/bill"),
+        ("▶️ 3. Отменить понедельник", f"В понедельник {mon.day}-го тренировки не будет"),
+        (f"▶️ 4. Январь /bill {nxt}" if nxt.endswith("-01") else f"▶️ 4. {fmt.MONTHS[int(nxt[5:]) - 1].capitalize()} /bill {nxt}",
+         f"/bill {nxt}"),
+        ("▶️ 5. Чеки /ask пришли чеки по Маше", "/ask пришли чеки по Маше"),
+        ("▶️ 6. Итоги /report", "/report"),
+    ]
+
+
+def steps_markup(today: date | None = None) -> dict:
+    """Кнопки под сценарием, по одной в ряд. callback_data 'd:<шаг>' (обработка — demo_ui.py)."""
+    return {"inline_keyboard": [[{"text": label, "callback_data": f"d:{i}"}]
+                                for i, (label, _) in enumerate(steps(today), start=1)]}
+
+
 def scenario(sid: int, created: bool, today: date | None = None) -> str:
     today = today or date.today()
     month = today.strftime("%Y-%m")
@@ -86,11 +109,14 @@ def scenario(sid: int, created: bool, today: date | None = None) -> str:
         "",
         "Сценарий:",
         "1. Напишите «Маши в среду не будет» → подтвердите ✅, если спрошу.",
-        f"2. /bill → ✅ → оплатите по кнопке тестовой картой {TEST_CARD} (срок — любой будущий, CVC — любой).",
+        f"2. /bill → ✅. Оплатите по кнопке «Оплатить: Маша» тестовой картой {TEST_CARD} "
+        "(срок — любой будущий, CVC — любой).",
         f"3. «В понедельник {mon.day}-го тренировки не будет» → ✅ → агент предложит вернуть деньги за занятие.",
         f"4. /bill {nxt} → ✅ → агент предложит списать автоплатежом с сохранённой карты.",
-        "5. /agent — все предложения агента, которые ждут вашего решения.",
+        "5. /ask пришли чеки по Маше — агент сам достанет чеки из ЮKassa",
         "6. /report — итоги месяца",
+        "Ещё: /agent — все предложения агента, которые ждут решения",
         "",
+        "Можно кнопками ниже ▾ — бот сам напишет шаг за вас (оплата — вручную, по кнопке в счёте).",
         "Начать заново — снова /demo.",
     ])

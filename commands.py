@@ -333,7 +333,7 @@ def demo_cmd(message: dict, args: str) -> None:
                         f"{ratelimit.DEMO_RESET.retry_in(message['from']['id'])} с.")
         return
     sid, created, need_phone = demo.start(message["from"])
-    _reply(message, demo.scenario(sid, created))
+    _reply(message, demo.scenario(sid, created), markup=demo.steps_markup())
     if need_phone:
         tg.send(message["chat"]["id"], "Для чеков об оплате нужен ваш телефон (так требует ЮKassa). "
                 + onboarding.PHONE_TEXT, markup=onboarding.PHONE_KEYBOARD)
@@ -360,6 +360,46 @@ def autopay(message: dict, args: str) -> None:
     state = "\n".join(f"{c['name']}: {'включён' if c['enabled'] else 'отключён'}"
                       f"{' (карта ' + c['title'] + ')' if c['title'] else ''}" for c in cards)
     _reply(message, f"Автоплатёж:\n{state}\n\n/autopay off — отключить, /autopay on — включить.")
+
+
+HELP = """Кассандра — пропуски, счета и оплата детской секции.
+Тренеру (в группе секции):
+/setup — настроить секцию: название; дни и время; цена
+/kids — дети и их дни · /invite — ссылки для родителей
+/bill — счёт за месяц · /report — итоги месяца
+/agent — предложения агента · /ask — вопрос про платежи
+/shop — подключить свой магазин ЮKassa
+
+Родителю: просто пишите в чат «Маши не будет», «Сколько за декабрь?»
+Отключить списание с сохранённой карты: /autopay off
+
+Попробовать: /demo в личке со мной"""
+
+MENU_PRIVATE = [
+    ("demo", "Попробовать бота (демо-секция)"), ("bill", "Счёт за месяц"), ("agent", "Предложения агента"),
+    ("ask", "Спросить про платежи"), ("report", "Итоги месяца"), ("autopay", "Автоплатёж вкл/выкл"),
+    ("help", "Что умеет бот"),
+]
+MENU_GROUP = [
+    ("setup", "Настроить секцию"), ("kids", "Дети и их дни"), ("invite", "Ссылки для родителей"),
+    ("bill", "Счёт за месяц"), ("report", "Итоги месяца"), ("agent", "Предложения агента"),
+    ("ask", "Спросить про платежи"), ("section", "Настройки секции"), ("shop", "Свой магазин ЮKassa"),
+    ("help", "Что умеет бот"),
+]
+
+
+def setup_menu() -> None:
+    """Меню команд при старте: отдельно для лички и для групп. Сбой — только warning, бот работает дальше."""
+    for scope, items in (("all_private_chats", MENU_PRIVATE), ("all_group_chats", MENU_GROUP)):
+        try:
+            tg.set_my_commands([{"command": c, "description": d} for c, d in items], scope)
+        except tg.TelegramError as e:
+            log.warning("Меню команд (%s): %s", scope, e)
+
+
+@command("help")
+def help_cmd(message: dict, args: str) -> None:
+    _reply(message, HELP)
 
 
 @command("start")
