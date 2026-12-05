@@ -154,6 +154,133 @@ def test_step2_sends_bill():
     assert db.one("SELECT 1 FROM bills WHERE section_id = ?", (sid,))
 
 
+def keyboards(chat_id: int) -> list[dict]:
+    return [p for p in sent(chat_id) if (p.get("reply_markup") or {}).get("keyboard")]
+
+
+def contact(user: dict) -> None:
+    n = next(_ids)
+    main.dispatch({"update_id": n, "message": {"message_id": n, "from": user, "chat": {"id": user["id"], "type": "private"},
+                                               "contact": {"user_id": user["id"], "phone_number": "+79161234567"}}})
+
+
+def test_demo_keyboard_layout_and_dates():
+    from datetime import date
+    sat = date(2026, 12, 5)                                                   # как в живом демо: Сб 5 дек
+    kb = demo.keyboard(sat)
+    labels = [[b["text"] for b in row] for row in kb["keyboard"]]
+    assert kb["is_persistent"] is True and kb["resize_keyboard"] is True
+    assert labels == [["1️⃣ Пропуск Маши", "2️⃣ Счёт за декабрь"], ["3️⃣ Отмена Пн 7 дек", "4️⃣ Январь: автоплатёж"],
+                      ["5️⃣ Чеки из ЮKassa", "6️⃣ Итоги месяца"], ["🔄 Начать заново", "❓ Помощь"]], labels
+    # Подпись → ровно текст шага из demo.steps(): те же дата и месяц, что в сценарии.
+    steps = [t for _, t in demo.steps(sat)]
+    assert [t for _, t in demo.keyboard_steps(sat)] == steps + ["/demo", "/help"]
+    assert steps[2] == "В понедельник 7-го тренировки не будет" and steps[3] == "/bill 2027-01"
+    jan = date(2027, 1, 30)                                                   # другой месяц — другие подписи
+    assert [b["text"] for b in demo.keyboard(jan)["keyboard"][1]] == ["3️⃣ Отмена Пн 1 фев", "4️⃣ Февраль: автоплатёж"]
+    assert demo.keyboard_text("2️⃣ Счёт за январь", jan) == "/bill" and demo.keyboard_text("1️⃣ пропуск маши") is None
+    scen = demo.scenario(section.by_chat(JURY["id"])["id"] if section.by_chat(JURY["id"]) else start_demo(), True, sat)
+    assert f"«{steps[2]}»" in scen and f"4. {steps[3]}" in scen
+    assert "Сценарий — кнопками внизу экрана ▾ (оплата — вручную, по кнопке в счёте)" in scen
+    assert demo.KEYBOARD_TEXT == ("Сценарий — нажимайте кнопки внизу по порядку 1️⃣→6️⃣. После 2️⃣ оплатите Машу по кнопке "
+                                  "в счёте (карта 5555 5555 5555 4444), после 3️⃣ и 4️⃣ подтвердите ✅ предложение агента.")
+
+
+def test_keyboard_after_phone_in_demo_and_not_for_parents():
+    user = {"id": 6161, "first_name": "Новое жюри"}
+    tp.setup_demo()
+    ratelimit.DEMO_RESET._hits.clear()
+    tp.fake_tg.sent.clear()
+    say("/demo", user=user)
+    out = sent(user["id"])
+    assert out[0]["text"].startswith("Демо-секция готова") and out[0]["reply_markup"]["inline_keyboard"]
+    assert keyboards(user["id"])[0]["reply_markup"]["keyboard"][0][0].get("request_contact")     # сначала телефон
+    assert len(keyboards(user["id"])) == 1                                     # клавиатуры демо ещё нет
+    tp.fake_tg.sent.clear()
+    contact(user)
+    out = sent(user["id"])
+    assert out == [{"chat_id": user["id"], "text": "Номер сохранён.\n" + demo.KEYBOARD_TEXT,
+                    "reply_markup": demo.keyboard()}], out
+    # Повторный /demo: телефон известен — клавиатура вместе со сценарием.
+    ratelimit.DEMO_RESET._hits.clear()
+    tp.fake_tg.sent.clear()
+    say("/demo", user=user)
+    out = sent(user["id"])
+    assert out[0]["text"].startswith("Демо-секция сброшена") and out[1] == {
+        "chat_id": user["id"], "text": demo.KEYBOARD_TEXT, "reply_markup": demo.keyboard()}
+    # Демо: номер текстом — тоже клавиатура демо.
+    other = {"id": 6262, "first_name": "Ещё жюри"}
+    ratelimit.DEMO_RESET._hits.clear()
+    say("/demo", user=other)
+    tp.fake_tg.sent.clear()
+    say("+7 916 765-43-21", user=other)
+    assert sent(other["id"])[-1]["reply_markup"] == demo.keyboard()
+    # Обычные родители — как раньше: клавиатуру убираем.
+    tp.fake_tg.sent.clear()
+    contact({"id": tp.A, "first_name": "Анна"})
+    assert sent(tp.A) == [{"chat_id": tp.A, "text": "Спасибо, номер сохранён. Чеки об оплате придут на него.",
+                           "reply_markup": {"remove_keyboard": True}}]
+    tp.fake_tg.sent.clear()
+    say("+7 919 123-45-67", user={"id": tp.B, "first_name": "Борис"})
+    assert sent(tp.B)[-1] == {"chat_id": tp.B, "text": "Номер сохранён", "reply_markup": {"remove_keyboard": True}}
+
+
+def test_keyboard_button_is_plain_message():
+    sid = start_demo()
+    masha = next(m["id"] for m in section.members(sid) if m["name"] == "Маша")
+    golden = {"type": "absence", "children": [{"child_id": masha, "as_written": "Маши"}],
+              "dates": [{"kind": "weekday", "weekday": 2}], "range": None, "reason": None, "collection": None,
+              "question": None, "confidence": 0.95, "ambiguity": None}
+    llm_parse.call_llm = lambda s, u: json.dumps(golden, ensure_ascii=False)
+    tp.fake_tg.sent.clear()
+    say("1️⃣ Пропуск Маши")
+    assert db.one("SELECT count(*) n FROM absences WHERE member_id = ?", (masha,))["n"] == 1
+    echo = sent(JURY["id"])[0]
+    assert echo["text"] == "<i>👉 Маши в среду не будет</i>" and echo["parse_mode"] == "HTML"
+    # Команды с клавиатуры в лимит разбора (6 в минуту) не входят: сценарий проходится подряд.
+    hits = len(ratelimit.PARSE_MINUTE._hits[JURY["id"]])
+    for text in ("/bill", "/report", "/help", "/bill", "/report", "/help", "/report"):
+        say(text)
+    assert len(ratelimit.PARSE_MINUTE._hits[JURY["id"]]) == hits
+
+
+def test_keyboard_bill_and_restart():
+    sid = start_demo()
+    tp.fake_tg.sent.clear()
+    say(demo.keyboard()["keyboard"][0][1]["text"])                            # «2️⃣ Счёт за <месяц>»
+    out = sent(JURY["id"])
+    assert out[0]["text"] == "<i>👉 /bill</i>"
+    bill = next(p for p in out[1:] if "Демо · Футбол" in p["text"])
+    assert any(b["callback_data"].startswith("b:") for row in bill["reply_markup"]["inline_keyboard"] for b in row)
+    # «🔄 Начать заново» = /demo: счёт сброшен (лимит 30 с — обнуляем, как будто прошло время).
+    ratelimit.DEMO_RESET._hits.clear()
+    tp.fake_tg.sent.clear()
+    say("🔄 Начать заново")
+    out = sent(JURY["id"])
+    assert out[0]["text"] == "<i>👉 /demo</i>" and out[1]["text"].startswith("Демо-секция сброшена"), out
+    assert not db.q("SELECT 1 FROM bills WHERE section_id = ?", (sid,))
+    tp.fake_tg.sent.clear()
+    say("❓ Помощь")
+    assert [p["text"] for p in sent(JURY["id"])] == ["<i>👉 /help</i>", commands.HELP]
+
+
+def test_keyboard_labels_ignored_outside_own_demo():
+    sid, ids, bill_id = tp.setup_demo()                                        # обычная группа с секцией
+    chat = db.one("SELECT chat_id FROM sections WHERE id = ?", (sid,))["chat_id"]
+    seen = []
+    llm_parse.call_llm = lambda s, u: seen.append(u) or json.dumps({"type": "other"})
+    ratelimit.PARSE_MINUTE._hits.clear()
+    tp.fake_tg.sent.clear()
+    say("1️⃣ Пропуск Маши", user={"id": tp.A, "first_name": "Анна"}, chat_id=chat, chat_type="group")
+    say("🔄 Начать заново", user={"id": tp.A, "first_name": "Анна"}, chat_id=chat, chat_type="group")
+    assert not [p for m, p in tp.fake_tg.sent if "👉" in str(p.get("text", ""))]  # не шаг
+    assert not db.q("SELECT 1 FROM sections WHERE chat_id = ?", (tp.A,))        # демо никто не создал
+    # Не владелец демо в своей личке — тоже не шаг (обычная личка, разбора нет).
+    tp.fake_tg.sent.clear()
+    say("1️⃣ Пропуск Маши", user=STRANGER)
+    assert not tp.fake_tg.sent
+
+
 def test_help_private_and_group():
     tp.setup_demo()
     for chat_id, kind in ((JURY["id"], "private"), (-424242, "group")):

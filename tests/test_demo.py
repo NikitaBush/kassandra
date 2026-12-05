@@ -131,7 +131,8 @@ def test_demo_again_resets():
     assert n_abs == 1                                                             # только пропуск Лёши из сидов
     assert {r["phone"] for r in db.q("SELECT phone FROM guardians WHERE tg_id = ?", (JURY,))} == {"79161234567"}
     texts = [m["text"] for m in sent_to(JURY)]
-    assert len(texts) == 1 and texts[0].startswith("Демо-секция сброшена")       # телефон уже есть — не спрашиваем
+    assert texts[0].startswith("Демо-секция сброшена") and not any("телефон" in t for t in texts)  # не спрашиваем
+    assert len(texts) == 2 and sent_to(JURY)[1]["reply_markup"]["is_persistent"]   # + клавиатура сценария
     assert db.one("SELECT 1 FROM audit_log WHERE action = 'demo_restarted' AND section_id = ?", (sid,))
 
 

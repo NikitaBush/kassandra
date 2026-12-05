@@ -152,7 +152,8 @@ def handle_contact(message: dict) -> None:
         tg.send(chat_id, "Не получилось прочитать номер, попробуйте ещё раз.", markup=PHONE_KEYBOARD)
         return
     if _save_phone(user["id"], phone, "contact"):
-        tg.send(chat_id, "Спасибо, номер сохранён. Чеки об оплате придут на него.", markup=NO_KEYBOARD)
+        if not _demo_keyboard_after_phone(chat_id, user["id"]):
+            tg.send(chat_id, "Спасибо, номер сохранён. Чеки об оплате придут на него.", markup=NO_KEYBOARD)
     else:
         tg.send(chat_id, "Сначала откройте ссылку-приглашение от тренера.", markup=NO_KEYBOARD)
 
@@ -185,7 +186,17 @@ def handle_phone_text(message: dict) -> bool:
                          "Или нажмите кнопку «Поделиться номером».", markup=PHONE_KEYBOARD)
         return True
     _save_phone(user_id, phone, "text")
-    tg.send(chat_id, "Номер сохранён", markup=NO_KEYBOARD)
+    if not _demo_keyboard_after_phone(chat_id, user_id):
+        tg.send(chat_id, "Номер сохранён", markup=NO_KEYBOARD)
+    return True
+
+
+def _demo_keyboard_after_phone(chat_id: int, tg_id: int) -> bool:
+    """В демо после телефона — не убираем клавиатуру, а ставим клавиатуру сценария. → True, если это демо."""
+    import demo  # здесь: demo тянет seed_demo/billing, обычному онбордингу не нужен
+    if chat_id != tg_id or not demo.owns_demo(tg_id):
+        return False
+    tg.send(chat_id, "Номер сохранён.\n" + demo.KEYBOARD_TEXT, markup=demo.keyboard())
     return True
 
 

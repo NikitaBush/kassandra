@@ -69,12 +69,16 @@ def _next_monday(today: date) -> date:
     return d
 
 
+def step_dates(today: date | None = None) -> tuple[date, str]:
+    """(понедельник для шага 3, следующий месяц 'ГГГГ-ММ' для шага 4) — общие для сценария и всех кнопок."""
+    today = today or date.today()
+    return _next_monday(today), (today.replace(day=28) + timedelta(days=4)).strftime("%Y-%m")
+
+
 def steps(today: date | None = None) -> list[tuple[str, str]]:
     """Шаги для кнопок под сценарием: (подпись кнопки, текст, который бот «напишет» за пользователя).
     Даты — те же, что в тексте сценария."""
-    today = today or date.today()
-    nxt = (today.replace(day=28) + timedelta(days=4)).strftime("%Y-%m")
-    mon = _next_monday(today)
+    mon, nxt = step_dates(today)
     return [
         ("▶️ 1. Маши в среду не будет", "Маши в среду не будет"),
         ("▶️ 2. Счёт /bill", "/bill"),
@@ -90,6 +94,37 @@ def steps_markup(today: date | None = None) -> dict:
     """Кнопки под сценарием, по одной в ряд. callback_data 'd:<шаг>' (обработка — demo_ui.py)."""
     return {"inline_keyboard": [[{"text": label, "callback_data": f"d:{i}"}]
                                 for i, (label, _) in enumerate(steps(today), start=1)]}
+
+
+KEYBOARD_TEXT = ("Сценарий — нажимайте кнопки внизу по порядку 1️⃣→6️⃣. После 2️⃣ оплатите Машу по кнопке в счёте "
+                 f"(карта {TEST_CARD}), после 3️⃣ и 4️⃣ подтвердите ✅ предложение агента.")
+
+
+def keyboard_steps(today: date | None = None) -> list[tuple[str, str]]:
+    """Нижняя клавиатура: (короткая подпись с номером, текст шага из steps()). Последние две — /demo и /help."""
+    today = today or date.today()
+    mon, nxt = step_dates(today)
+    texts = [text for _, text in steps(today)]
+    labels = ["1️⃣ Пропуск Маши", f"2️⃣ Счёт за {fmt.MONTHS[today.month - 1]}", f"3️⃣ Отмена {fmt.day_short(mon)}",
+              f"4️⃣ {fmt.MONTHS[int(nxt[5:]) - 1].capitalize()}: автоплатёж", "5️⃣ Чеки из ЮKassa", "6️⃣ Итоги месяца"]
+    return list(zip(labels, texts)) + [("🔄 Начать заново", "/demo"), ("❓ Помощь", "/help")]
+
+
+def keyboard_text(label: str, today: date | None = None) -> str | None:
+    """Подпись кнопки нижней клавиатуры → текст шага (точное совпадение) или None."""
+    return dict(keyboard_steps(today)).get(label)
+
+
+def keyboard(today: date | None = None) -> dict:
+    """Постоянная клавиатура демо внизу экрана: по 2 в ряд, нумерованные подписи (обработка — demo_ui)."""
+    labels = [label for label, _ in keyboard_steps(today)]
+    return {"keyboard": [[{"text": t} for t in labels[i:i + 2]] for i in range(0, len(labels), 2)],
+            "is_persistent": True, "resize_keyboard": True}
+
+
+def owns_demo(tg_id: int) -> bool:
+    """У человека есть своя демо-секция (чат = его личка)."""
+    return is_demo(section.by_chat(tg_id))
 
 
 def scenario(sid: int, created: bool, today: date | None = None) -> str:
@@ -117,6 +152,6 @@ def scenario(sid: int, created: bool, today: date | None = None) -> str:
         "6. /report — итоги месяца",
         "Ещё: /agent — все предложения агента, которые ждут решения",
         "",
-        "Можно кнопками ниже ▾ — бот сам напишет шаг за вас (оплата — вручную, по кнопке в счёте).",
+        "Сценарий — кнопками внизу экрана ▾ (оплата — вручную, по кнопке в счёте)",
         "Начать заново — снова /demo.",
     ])

@@ -334,6 +334,8 @@ def demo_cmd(message: dict, args: str) -> None:
         return
     sid, created, need_phone = demo.start(message["from"])
     _reply(message, demo.scenario(sid, created), markup=demo.steps_markup())
+    if not need_phone:          # телефон есть — сразу клавиатура сценария внизу экрана
+        tg.send(message["chat"]["id"], demo.KEYBOARD_TEXT, markup=demo.keyboard())
     if need_phone:
         tg.send(message["chat"]["id"], "Для чеков об оплате нужен ваш телефон (так требует ЮKassa). "
                 + onboarding.PHONE_TEXT, markup=onboarding.PHONE_KEYBOARD)

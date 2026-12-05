@@ -24,6 +24,9 @@ TYPING_EVERY = 4                         # «печатает…» живёт ~5
 def handle(message: dict) -> None:
     chat = message["chat"]
     if chat.get("type") == "private":
+        import demo_ui  # здесь: demo_ui сам вызывает messages.handle
+        if demo_ui.handle_keyboard(message):          # нижняя клавиатура демо: «1️⃣ Пропуск Маши» → шаг 1
+            return
         if onboarding.handle_phone_text(message):
             return
         # Личка разбирается только в демо-секции (/demo): там она — «чат секции».
