@@ -129,6 +129,7 @@ CREATE TABLE IF NOT EXISTS payments (
                 CHECK (status IN ('pending', 'waiting_for_capture', 'succeeded', 'canceled')),
     paid_kop    INTEGER NOT NULL DEFAULT 0 CHECK (paid_kop >= 0),
     autopay     INTEGER NOT NULL DEFAULT 0 CHECK (autopay IN (0, 1)),
+    save_requested INTEGER NOT NULL DEFAULT 0 CHECK (save_requested IN (0, 1)),  -- шли с save_payment_method='required'
     created_at  TEXT    NOT NULL DEFAULT (datetime('now')),
     updated_at  TEXT    NOT NULL DEFAULT (datetime('now'))
 );
@@ -208,3 +209,17 @@ BEGIN SELECT RAISE(ABORT, 'bill is approved: lines are frozen'); END;
 CREATE TRIGGER IF NOT EXISTS bill_lines_frozen_delete BEFORE DELETE ON bill_lines
 WHEN (SELECT status FROM bills WHERE id = OLD.bill_id) <> 'draft'
 BEGIN SELECT RAISE(ABORT, 'bill is approved: lines are frozen'); END;
+
+-- Состояние бота: ключ → значение (tg_offset — последний обработанный update_id).
+CREATE TABLE IF NOT EXISTS kv (
+    key   TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);
+
+-- Уже разобранные сообщения: после перезапуска Telegram может прислать их снова.
+CREATE TABLE IF NOT EXISTS processed_messages (
+    chat_id    INTEGER NOT NULL,
+    message_id INTEGER NOT NULL,
+    at         TEXT    NOT NULL DEFAULT (datetime('now')),
+    PRIMARY KEY (chat_id, message_id)
+);

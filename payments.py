@@ -110,8 +110,8 @@ def ensure_link(bill_id: int, member_id: int) -> Link:
         return Link(error="failed", text=f"{line['name']}: ЮKassa не создала платёж — {e}")
     # Статус ведёт поллер: даже мгновенный succeeded он увидит как переход и разошлёт уведомления.
     status = "waiting_for_capture" if status == "waiting_for_capture" else "pending"
-    db.run("UPDATE payments SET yk_id = ?, url = ?, status = ?, updated_at = datetime('now') WHERE id = ?",
-           (yk_id, url, status, pid))
+    db.run("UPDATE payments SET yk_id = ?, url = ?, status = ?, save_requested = ?, updated_at = datetime('now') "
+           "WHERE id = ?", (yk_id, url, status, int(save == "required"), pid))
     db.audit("payment_created", sec["id"], None, {"payment_id": pid, "bill_id": bill_id, "member_id": member_id,
                                                   "amount_kop": line["amount_kop"], "yk_id": yk_id})
     return Link(payment=db.one("SELECT * FROM payments WHERE id = ?", (pid,)), created=True)
@@ -234,7 +234,9 @@ def poll_once() -> list[tuple]:
                                  "WHERE id = ? AND status IN ('pending', 'waiting_for_capture')", (paid_kop, r["id"]))
                 if not changed:
                     continue
-                if method_id and r["payer_tg_id"]:
+                # Карту сохраняем, только если сами просили save_payment_method='required': ответ MCP не говорит,
+                # сохранена ли она (поля saved нет), а payment_method_id есть у любого платежа.
+                if method_id and r["payer_tg_id"] and r["save_requested"] and not r["autopay"]:
                     # /autopay off родителя не перетираем: enabled остаётся как был.
                     db.run("INSERT INTO saved_methods (member_id, payer_tg_id, yk_method_id, title) VALUES (?, ?, ?, ?) "
                            "ON CONFLICT (member_id, payer_tg_id) DO UPDATE SET yk_method_id = excluded.yk_method_id, "

@@ -154,7 +154,7 @@ DATE = {"kind": "today" | "tomorrow" | "day_after_tomorrow" | "yesterday" | "wee
 Правила:
 - children: child_id — id из списка детей, только если имя (или уменьшительное: Лёха = Лёша, Машенька = Маша, Ванюша = Ваня) однозначно указывает на одного ребёнка. Если имя подходит нескольким детям (тёзки) — child_id null. «мы», «нас», «сын», «дочка», «ребёнок» — child_id null, as_written — это слово. Для cancellation, collection, question: children = [].
 - Дата не упомянута → dates: [{"kind": "next_session"}].
-- «сегодня», «сёдня» → today; «завтра» → tomorrow; «в среду» → weekday 2; «в следующую среду» → weekday 2, next_week true; «в пятницу не было» (прошедшее время) → weekday 4, past true; «9 декабря» → date, day 9, month 12; «9-го» → date, day 9, month null.
+- «сегодня», «сёдня» → today; «завтра» → tomorrow; «в среду» → weekday 2; «в следующую среду» → weekday 2, next_week true; «в пятницу не было» (прошедшее время) → weekday 4, past true; «9 декабря» → date, day 9, month 12; «9-го» → date, day 9, month null; «в понедельник 14-го» → date, day 14, month null (есть число — это date, не weekday).
 - Несколько дней («9 и 11 декабря») → несколько DATE в dates.
 - Период → range, а dates = []: «до конца недели» → from today, to weekday 6; «с 14 по 20» → from date day 14, to date day 20; «на неделю» → from today, duration_days 7; «месяц не будет» → from today, duration_days 30; «на следующей неделе» → from weekday 0 next_week true, to weekday 6 next_week true.
 - Сбор: amount — число рублей из текста; «по 500» → per_person; «12 000 на всех» → total; deadline — DATE или null.
@@ -417,6 +417,53 @@ def resolve_date(ctx: Ctx, dd: dict, days=None) -> date | None:
     return None
 
 
+# Число месяца в тексте важнее дня недели: «в понедельник 14-го» — это 14-е; день недели только для проверки.
+DAY_NUM_RE = re.compile(r"(?<![\d:.,])(\d{1,2})\s*-?\s*(?:го|ого|е|ое|числа)(?![а-яё])")
+DAY_MONTH_RE = re.compile(r"(?<![\d:.,])((?:\d{1,2}\s*(?:,|и|-|по)\s*)*\d{1,2})\s+"
+                          r"(январ|феврал|март|апрел|ма[йя]|июн|июл|август|сентябр|октябр|ноябр|декабр)")
+MONTH_STEMS = ["январ", "феврал", "март", "апрел", "ма", "июн", "июл", "август", "сентябр", "октябр", "ноябр", "декабр"]
+WEEKDAY_RE = [(re.compile(r"понедельник"), 0), (re.compile(r"вторник"), 1), (re.compile(r"(?<![а-яё])сред[ауы](?![а-яё])"), 2),
+              (re.compile(r"четверг"), 3), (re.compile(r"пятниц"), 4), (re.compile(r"суббот"), 5),
+              (re.compile(r"воскресен"), 6)]
+WEEKDAY_NOM = ["понедельник", "вторник", "среда", "четверг", "пятница", "суббота", "воскресенье"]
+
+
+def day_of_month_in_text(text: str) -> tuple[set, set, int | None]:
+    """→ (числа месяца, дни недели, месяц из текста или None)."""
+    low = _low(text)
+    nums, month = {int(n) for n in DAY_NUM_RE.findall(low)}, None
+    for group, stem in DAY_MONTH_RE.findall(low):          # «14 декабря», «9 и 11 декабря»
+        nums.update(int(n) for n in re.findall(r"\d{1,2}", group))
+        month = next(i + 1 for i, m in enumerate(MONTH_STEMS) if stem.startswith(m))
+    weekdays = {w for rx, w in WEEKDAY_RE if rx.search(low)}
+    return {n for n in nums if 1 <= n <= 31}, weekdays, month
+
+
+def apply_day_of_month(p: dict, ctx: Ctx, text: str):
+    """Одна дата, в тексте одно число и один день недели: дата — из числа. Не совпали → Result ask_coach."""
+    if p["range"] or len(p["dates"]) != 1:
+        return None
+    nums, weekdays, month = day_of_month_in_text(text)
+    if len(nums) != 1:
+        return None
+    dd = p["dates"][0]
+    num = next(iter(nums))
+    fixed = {**dd, "kind": "date", "day": num, "month": month or (dd["month"] if dd["kind"] == "date" else None),
+             "weekday": None, "next_week": False}
+    d = resolve_date(ctx, fixed)
+    if d is None:
+        return None
+    if len(weekdays) == 1:
+        w = next(iter(weekdays))
+        if d.weekday() != w:
+            alt = resolve_date(ctx, {**NEXT_SESSION, "kind": "weekday", "weekday": w, "past": dd["past"]})
+            return Result("ask_coach", coach_text=f"Уточните дату: {WEEKDAY_NOM[w]} — это {alt.day} или {num}? "
+                                                  f"({fmt.WEEKDAYS[w]} {alt.day} {fmt.MONTHS_SHORT[alt.month - 1]}, "
+                                                  f"а {num}-е — {fmt.day_short(d)})")
+    p["dates"] = [fixed]
+    return None
+
+
 def resolve_range(ctx: Ctx, rng: dict, days=None) -> tuple[date, date] | None:
     start = resolve_date(ctx, rng["from"], days) if rng["from"] else ctx.today
     if rng["to"]:
@@ -526,10 +573,15 @@ def records_text(ctx: Ctx, records) -> str:
 # 6. Правила по типам
 # ======================================================================
 
-def resolve(p: dict, ctx: Ctx) -> Result:
+def resolve(p: dict, ctx: Ctx, text: str | None = None) -> Result:
+    """text — исходное сообщение: число месяца из него важнее дня недели, который вернула LLM."""
     kind = p["type"]
     if kind == "other":
         return Result("ignore")
+    if text and kind in ("absence", "cancellation"):
+        clarify = apply_day_of_month(p, ctx, text)
+        if clarify is not None:
+            return clarify
     if kind == "absence":
         r = _absence(p, ctx)
     elif kind == "cancellation":
@@ -621,7 +673,7 @@ def _cancellation(p: dict, ctx: Ctx) -> Result:
     if not sessions:
         return Result("info", reply="В эти дни занятий по расписанию нет — отменять нечего.")
     noun = "занятие" if len(sessions) == 1 else "занятия"
-    days_text = ", ".join(fmt.day_short(d) for d in sessions)
+    days_text = "**" + ", ".join(fmt.day_short(d) for d in sessions) + "**"
     if ctx.is_coach:
         return Result("confirm_cancel", cancel_days=sessions,
                       coach_text=f"Я понял так: отменить {noun} {days_text} для всей секции.\n"

@@ -32,8 +32,39 @@ def init(path: str | None = None) -> None:
         conn.execute("PRAGMA journal_mode = WAL")
         conn.execute("PRAGMA busy_timeout = 5000")
         conn.executescript(SCHEMA_PATH.read_text(encoding="utf-8"))
+        _migrate(conn)
         _conn = conn
         log.info("БД готова: %s, таблиц: %d", path or config.DB_PATH, len(tables()))
+
+
+# Колонки, добавленные после первого запуска: CREATE IF NOT EXISTS старую таблицу не меняет.
+MIGRATIONS = [
+    ("payments", "save_requested", "INTEGER NOT NULL DEFAULT 0 CHECK (save_requested IN (0, 1))"),
+]
+
+
+def _migrate(conn: sqlite3.Connection) -> None:
+    for table, column, decl in MIGRATIONS:
+        cols = {r[1] for r in conn.execute(f"PRAGMA table_info({table})")}
+        if column not in cols:
+            conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {decl}")
+            log.info("Миграция: %s.%s", table, column)
+
+
+def kv_get(key: str, default: str | None = None) -> str | None:
+    row = one("SELECT value FROM kv WHERE key = ?", (key,))
+    return row["value"] if row else default
+
+
+def kv_set(key: str, value) -> None:
+    run("INSERT INTO kv (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value",
+        (key, str(value)))
+
+
+def mark_processed(chat_id: int, message_id: int) -> bool:
+    """True — сообщение видим впервые (и теперь оно отмечено); False — уже разбирали."""
+    return bool(run("INSERT OR IGNORE INTO processed_messages (chat_id, message_id) VALUES (?, ?)",
+                    (chat_id, message_id)))
 
 
 def _c() -> sqlite3.Connection:

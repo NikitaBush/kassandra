@@ -33,11 +33,13 @@ SENDERS = {  # tg_id, дети, тренер?
     "T": (100, [], True),
 }
 NOW = datetime(2026, 12, 7, 10, 0)
+SAT = datetime(2026, 12, 5, 12, 0)          # Сб 5 дек — как в живом случае с «понедельником 14-го»
+CASE_NOW = {34: SAT, 35: SAT, 36: SAT}
 
 
-def ctx_for(who: str) -> lp.Ctx:
+def ctx_for(who: str, now: datetime = NOW) -> lp.Ctx:
     uid, kids, coach = SENDERS[who]
-    return lp.Ctx(now=NOW, schedule={0: "17:00", 2: "17:00", 4: "17:00"}, children=CHILDREN,
+    return lp.Ctx(now=now, schedule={0: "17:00", 2: "17:00", 4: "17:00"}, children=CHILDREN,
                   sender_id=uid, sender_children=kids, is_coach=coach, sender_name=who)
 
 
@@ -157,6 +159,10 @@ CASES = [
     # Раздражение + реальный факт: факт записываем, грубость игнорируем.
     (33, "A", "Маши в среду не будет, достало всё", absence([kid(2, "Маши")], [WD(2)]),
      ("record", R(("Маша", "2026-12-09")))),
+    # Число месяца важнее дня недели (сегодня Сб 5 дек). Эталон LLM — как в живом сбое: weekday без числа.
+    (34, "T", "В понедельник 14-го тренировки не будет", cancel([WD(0)]), ("confirm_cancel", frozenset({"2026-12-14"}))),
+    (35, "T", "В среду 14-го тренировки не будет", cancel([WD(2)]), ("ask_coach", None)),
+    (36, "T", "В понедельник тренировки не будет", cancel([WD(0)]), ("confirm_cancel", frozenset({"2026-12-07"}))),
 ]
 
 
@@ -195,7 +201,7 @@ def run(live: bool, only: set[int]) -> int:
     times, llm_calls = [], 0
     cases = [c for c in CASES if not only or c[0] in only]
     for num, who, text, golden, expected in cases:
-        ctx = ctx_for(who)
+        ctx = ctx_for(who, CASE_NOW.get(num, NOW))
         passed_filter = lp.prefilter(text)
         error = ""
         if not passed_filter:
@@ -214,7 +220,7 @@ def run(live: bool, only: set[int]) -> int:
                     if live:
                         times.append(time.monotonic() - started)
                         llm_calls += 1
-                    got = summarize(lp.resolve(parsed, ctx), ctx)
+                    got = summarize(lp.resolve(parsed, ctx, text), ctx)
                 except lp.LLMError as e:
                     got, error = ("error", None), str(e)
         good = not error and check(expected, got)
@@ -229,6 +235,21 @@ def run(live: bool, only: set[int]) -> int:
         print(f"В LLM ушло: {llm_calls} из {total}; среднее время {sum(times) / len(times):.1f} с "
               f"(мин {min(times):.1f}, макс {max(times):.1f})")
     return 0 if ok == total else 1
+
+
+def test_day_of_month() -> None:
+    """Число месяца против дня недели + текст тренеру."""
+    sat = ctx_for("T", SAT)
+    r = lp.resolve(lp.normalize(cancel([WD(2)])), sat, "В среду 14-го тренировки не будет")
+    assert r.action == "ask_coach" and r.coach_text.startswith("Уточните дату: среда — это 9 или 14?"), r.coach_text
+    r = lp.resolve(lp.normalize(cancel([DT(14)])), sat, "в понедельник 14 декабря занятия не будет")
+    assert r.action == "confirm_cancel" and r.cancel_days == [date(2026, 12, 14)]
+    assert "отменить занятие **Пн 14 дек**" in r.coach_text, r.coach_text
+    import actions  # noqa: E402  (HTML для тренера)
+    assert "отменить занятие <b>Пн 14 дек</b>" in actions.coach_html(r.coach_text)
+    assert actions.coach_html("«<script>» **Пн 7 дек**") == "«&lt;script&gt;» <b>Пн 7 дек</b>"
+    nums, wds, month = lp.day_of_month_in_text("в 17:00 по 500, 9 и 11 декабря, в среду")
+    assert nums == {9, 11} and wds == {2} and month == 12
 
 
 def test_dates() -> None:
@@ -251,4 +272,5 @@ if __name__ == "__main__":
     live = "--live" in sys.argv
     only = {int(a) for a in sys.argv[1:] if a.isdigit()}
     test_dates()
+    test_day_of_month()
     sys.exit(run(live, only))

@@ -227,22 +227,8 @@ class McpClient:
         return info["status"], info["paid_kop"], info["method_id"]
 
     def get_payment_info(self, yk_id: str) -> dict:
-        """→ {status, paid_kop, method_id (только сохранённой карты), card_last4}."""
-        data = self.call_tool("get_payment", {_id_key(self.schema("get_payment")): yk_id})
-        status = _find(data, "status")
-        paid_kop = 0
-        if status == "succeeded" or _find(data, "paid") is True:
-            amount = _find(data, "amount")
-            if isinstance(amount, dict):
-                amount = amount.get("value")
-            if amount is not None:
-                paid_kop = str_to_kop(amount)
-        pm = _find(data, "payment_method")
-        pm = pm if isinstance(pm, dict) else {}
-        card = pm.get("card") if isinstance(pm.get("card"), dict) else {}
-        return {"status": status, "paid_kop": paid_kop,
-                "method_id": pm.get("id") if pm.get("saved") is True else None,
-                "card_last4": card.get("last4")}
+        """→ {status, paid_kop, method_id, card_last4}. См. parse_payment_info."""
+        return parse_payment_info(self.call_tool("get_payment", {_id_key(self.schema("get_payment")): yk_id}))
 
     # --- возвраты ---
 
@@ -308,6 +294,27 @@ def _fit(schema: dict, values: dict, tool: str) -> dict:
         raise McpError(f"{tool}: нечем заполнить обязательные поля {missing}. "
                        f"Схема: {json.dumps(schema, ensure_ascii=False)}")
     return args
+
+
+def parse_payment_info(data) -> dict:
+    """Ответ get_payment → {status, paid_kop, method_id, card_last4}.
+    MCP хакатона отдаёт урезанный платёж: {"id","status","amount","description","payment_method_id","created_at"} —
+    без блока payment_method и поля saved. Поэтому method_id — payment_method_id верхнего уровня, а если есть
+    блок payment_method — его id. Сохранена ли карта, решает вызывающий (просили ли save_payment_method)."""
+    status = _find(data, "status")
+    paid_kop = 0
+    if status == "succeeded" or _find(data, "paid") is True:
+        amount = _find(data, "amount")
+        if isinstance(amount, dict):
+            amount = amount.get("value")
+        if amount is not None:
+            paid_kop = str_to_kop(amount)
+    pm = _find(data, "payment_method")
+    pm = pm if isinstance(pm, dict) else {}
+    card = pm.get("card") if isinstance(pm.get("card"), dict) else {}
+    method_id = _find(data, "payment_method_id") or pm.get("id")
+    return {"status": status, "paid_kop": paid_kop, "method_id": method_id if isinstance(method_id, str) else None,
+            "card_last4": card.get("last4")}
 
 
 def _id_key(schema: dict) -> str:

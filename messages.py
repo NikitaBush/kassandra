@@ -57,7 +57,7 @@ def _work(message: dict, sec) -> None:
                 stop.set()
                 actions.llm_failed(sec, message, ctx, str(e))
                 return
-            result = llm_parse.resolve(parsed, ctx)
+            result = llm_parse.resolve(parsed, ctx, message.get("text", ""))
             db.run("INSERT INTO llm_log (chat_id, tg_msg_id, raw_json, action, latency_ms) VALUES (?, ?, ?, ?, ?)",
                    (chat_id, msg_id, raw, result.action, latency))
             log.info("Сообщение %s: %s → %s (%d мс)", msg_id, parsed["type"], result.action, latency)

@@ -7,8 +7,10 @@
 callback_data: 'p:<proposal_id>:<member_id|a>' — ответ автора «Кого именно?»
                'k:<proposal_id>:y|n'          — ✅/✏️ тренера
 """
+import html
 import json
 import logging
+import re
 from datetime import date, datetime
 
 import callbacks
@@ -134,9 +136,14 @@ def _coach_buttons(pid: int) -> dict:
                                  {"text": "✏️ Нет", "callback_data": f"k:{pid}:n"}]]}
 
 
+def coach_html(text: str) -> str:
+    """Текст тренеру → HTML: всё экранируется (в нём цитата из группы), **дата** → <b>дата</b>."""
+    return re.sub(r"\*\*(.+?)\*\*", r"<b>\1</b>", html.escape(text, quote=False))
+
+
 def _dm_owner(sec, text: str, markup=None) -> bool:
     try:
-        tg.send(sec["owner_tg_id"], text, markup=markup)
+        tg.send(sec["owner_tg_id"], coach_html(text), markup=markup, html=True)
         return True
     except tg.TelegramError as e:
         log.warning("Личка тренеру недоступна: %s", e)

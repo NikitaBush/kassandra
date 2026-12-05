@@ -24,6 +24,9 @@ log = logging.getLogger("kassandra")
 def dispatch(update: dict) -> None:
     if "message" in update:
         msg = update["message"]
+        if not db.mark_processed(msg["chat"]["id"], msg["message_id"]):
+            log.info("Сообщение %s/%s уже обработано — пропускаю", msg["chat"]["id"], msg["message_id"])
+            return
         if "migrate_to_chat_id" in msg:
             section.migrate_chat(msg["chat"]["id"], msg["migrate_to_chat_id"])
         elif "contact" in msg:
@@ -36,8 +39,19 @@ def dispatch(update: dict) -> None:
         callbacks.handle(update["callback_query"])
 
 
+OFFSET_KEY = "tg_offset"
+
+
+def start_offset() -> int | None:
+    """После перезапуска продолжаем с последнего обработанного апдейта, а не с того, что Telegram держит в очереди."""
+    saved = db.kv_get(OFFSET_KEY)
+    return int(saved) + 1 if saved is not None else None
+
+
 def run() -> None:
-    offset = None
+    offset = start_offset()
+    if offset is not None:
+        log.info("Продолжаю с update_id %d", offset)
     while True:
         try:
             updates = tg.get_updates(offset)
@@ -51,6 +65,7 @@ def run() -> None:
                 dispatch(update)
             except Exception:
                 log.exception("Ошибка в апдейте %s", update.get("update_id"))
+            db.kv_set(OFFSET_KEY, update["update_id"])
 
 
 def get_me_with_retry(attempts: int = 5, pause: float = 3) -> dict:
@@ -70,6 +85,7 @@ def main() -> None:
     logging.getLogger("urllib3").setLevel(logging.WARNING)
     config.require("TG_TOKEN")
     db.init()
+    db.run("DELETE FROM processed_messages WHERE at < datetime('now', '-7 days')")   # повторы приходят в пределах суток
     me = get_me_with_retry()
     commands.BOT_USERNAME = me.get("username", "")
     log.info("Бот @%s запущен, жду апдейты", commands.BOT_USERNAME)

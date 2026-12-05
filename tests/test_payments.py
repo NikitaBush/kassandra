@@ -84,6 +84,13 @@ class FakeTG:
         self.next_id += 1
         return {"message_id": self.next_id}
 
+    def next_batch(self, offset):
+        self.offsets = getattr(self, "offsets", []) + [offset]
+        batch = self.batches.pop(0)
+        if batch is KeyboardInterrupt:
+            raise KeyboardInterrupt
+        return batch
+
     def to(self, chat_id, method="sendMessage"):
         return [p for m, p in self.sent if m == method and p.get("chat_id") == chat_id]
 
@@ -265,6 +272,81 @@ def test_answer_bill():
     assert need_phone
     text4, _, _ = payments_ui.answer_bill(sec, A, [ids["Лёша"]], {"topic": "amount", "month": "2027-01"}, 2026)
     assert "ещё не готов" in text4
+
+
+def test_live_get_payment_shape():
+    """Урезанный ответ MCP хакатона: payment_method_id на верхнем уровне, без payment_method и saved."""
+    import mcp_client
+    live = {"id": "30c9d6a4-000f-5000-8000-1b3f6c9f0b21", "status": "succeeded",
+            "amount": {"value": "6000.00", "currency": "RUB"}, "description": "Футбол 2016 · декабрь · Маша",
+            "payment_method_id": "30c9d6a4-000f-5000-8000-1b3f6c9f0b21", "created_at": "2026-12-05T10:00:00Z"}
+    info = mcp_client.parse_payment_info(live)
+    assert info == {"status": "succeeded", "paid_kop": 600000,
+                    "method_id": "30c9d6a4-000f-5000-8000-1b3f6c9f0b21", "card_last4": None}, info
+    full = {"id": "p1", "status": "succeeded", "amount": {"value": "1.00", "currency": "RUB"},
+            "payment_method": {"id": "pm-1", "saved": True, "card": {"last4": "4444"}}}
+    assert mcp_client.parse_payment_info(full)["method_id"] == "pm-1"
+    assert mcp_client.parse_payment_info(full)["card_last4"] == "4444"
+    pending = {"id": "p2", "status": "pending", "amount": {"value": "1.00", "currency": "RUB"}}
+    assert mcp_client.parse_payment_info(pending) == {"status": "pending", "paid_kop": 0, "method_id": None,
+                                                      "card_last4": None}
+
+
+def test_card_saved_only_when_requested():
+    sid, ids, bill_id = setup_demo()
+    payments.issue_bill(bill_id, COACH)
+    lesha, masha = pay_row(bill_id, ids["Лёша"]), pay_row(bill_id, ids["Маша"])
+    assert lesha["save_requested"] == 1 and masha["save_requested"] == 1
+    db.run("UPDATE payments SET save_requested = 0 WHERE id = ?", (masha["id"],))   # как при /autopay off
+    mcp.status[lesha["yk_id"]] = ("succeeded", 400000, "pm-lesha")                  # без last4 и без saved
+    mcp.status[masha["yk_id"]] = ("succeeded", 600000, "pm-masha")
+    payments.poll_once()
+    saved = {r["member_id"]: r for r in db.q("SELECT * FROM saved_methods WHERE member_id IN (?, ?)",
+                                             (ids["Лёша"], ids["Маша"]))}
+    assert saved[ids["Лёша"]]["yk_method_id"] == "pm-lesha" and saved[ids["Лёша"]]["title"] is None
+    assert ids["Маша"] not in saved                                                 # карту не просили сохранять
+
+
+def test_migration_adds_save_requested():
+    import sqlite3
+    conn = sqlite3.connect(":memory:")
+    conn.execute("CREATE TABLE payments (id INTEGER PRIMARY KEY, amount_kop INTEGER)")
+    conn.execute("INSERT INTO payments (amount_kop) VALUES (100)")
+    db._migrate(conn)
+    db._migrate(conn)                                                               # повторно — без ошибки
+    assert conn.execute("SELECT save_requested FROM payments").fetchone() == (0,)
+
+
+def test_restart_offset_and_no_double_processing():
+    import main
+    import messages
+    assert db.kv_get(main.OFFSET_KEY) is None and main.start_offset() is None
+    seen = []
+    real = messages.handle
+    messages.handle = lambda m: seen.append(m["message_id"])
+    try:
+        updates = [{"update_id": 900 + i, "message": {"message_id": 40 + i, "chat": {"id": -555, "type": "group"},
+                                                       "from": {"id": A}, "text": "Маши в среду не будет"}}
+                   for i in range(2)]
+        fake_tg.batches = [updates, KeyboardInterrupt]
+        tg.get_updates = lambda offset, poll_seconds=30: fake_tg.next_batch(offset)
+        try:
+            main.run()
+        except KeyboardInterrupt:
+            pass
+        assert seen == [40, 41] and db.kv_get(main.OFFSET_KEY) == "901"
+        # «Перезапуск»: стартуем с сохранённого+1, а Telegram всё равно присылает последнее сообщение ещё раз.
+        assert main.start_offset() == 902
+        fake_tg.batches = [[{**updates[1], "update_id": 901}], KeyboardInterrupt]
+        try:
+            main.run()
+        except KeyboardInterrupt:
+            pass
+        assert fake_tg.offsets[-2] == 902                                           # спросили с нужного места
+        assert seen == [40, 41]                                                     # второй раз не разобрали
+        assert db.one("SELECT 1 FROM processed_messages WHERE chat_id = -555 AND message_id = 41")
+    finally:
+        messages.handle = real
 
 
 if __name__ == "__main__":
