@@ -14,6 +14,7 @@ import logging
 import re
 import sys
 import threading
+import time
 from decimal import Decimal, ROUND_HALF_UP
 from pathlib import Path
 
@@ -26,7 +27,9 @@ log = logging.getLogger(__name__)
 PROTOCOL_VERSION = "2025-03-26"
 TOOLS_FILE = Path(__file__).with_name("yk_tools.json")
 REQUIRED_TOOLS = ("create_payment", "get_payment", "create_refund")
-HTTP_TIMEOUT = 30
+CONNECT_TIMEOUT, READ_TIMEOUT = 5, 30   # requests: (подключение, пауза между байтами ответа)
+CALL_DEADLINE = 45                     # весь ответ (в т.ч. поток SSE) — не дольше, иначе обрываем
+IDLE_RECONNECT = 300                   # простой дольше 5 мин — соединение могло умереть: переподключаемся заранее
 DEFAULT_TOKEN_ENV = "YOOKASSA_MCP_TOKEN"
 RETURN_URL = config.env("YK_RETURN_URL", "https://t.me/")
 
@@ -45,6 +48,10 @@ class _SessionExpired(requests.ConnectionError):
 
 class _NoAnswer(McpError):
     """Поток SSE закрылся без ответа на наш id."""
+
+
+class _DeadlineExceeded(requests.ReadTimeout):
+    """Ответ не пришёл целиком за CALL_DEADLINE секунд."""
 
 
 ERROR_LIMIT = 200
@@ -83,6 +90,8 @@ class McpClient:
         self._http: requests.Session | None = None
         self._session_id: str | None = None
         self.tools: dict[str, dict] = {}
+        self._clock = time.monotonic
+        self._last_ok: float | None = None      # время последнего успешного обмена с сервером
 
     # --- транспорт ---
 
@@ -99,8 +108,9 @@ class McpClient:
 
     def _post(self, payload: dict, expect_id: int | None):
         """Один HTTP-запрос. Возвращает JSON-RPC ответ с нужным id (или None для уведомлений)."""
+        deadline = self._clock() + CALL_DEADLINE
         resp = self._http.post(self.url, json=payload, headers=self._headers(),
-                               timeout=HTTP_TIMEOUT, stream=True)
+                               timeout=(CONNECT_TIMEOUT, READ_TIMEOUT), stream=True)
         try:
             sid = resp.headers.get("Mcp-Session-Id")
             if sid:
@@ -113,7 +123,7 @@ class McpClient:
                 return None
             ctype = resp.headers.get("Content-Type", "")
             if "text/event-stream" in ctype:
-                return self._read_sse(resp, expect_id)
+                return self._read_sse(resp, expect_id, deadline, self._clock)
             msg = resp.json()
             for item in msg if isinstance(msg, list) else [msg]:
                 if item.get("id") == expect_id:
@@ -123,9 +133,12 @@ class McpClient:
             resp.close()
 
     @staticmethod
-    def _read_sse(resp: requests.Response, expect_id: int) -> dict:
+    def _read_sse(resp: requests.Response, expect_id: int, deadline: float | None = None,
+                  clock=time.monotonic) -> dict:
         data_lines: list[str] = []
         for raw in resp.iter_lines(decode_unicode=False):
+            if deadline is not None and clock() > deadline:
+                raise _DeadlineExceeded(f"MCP: ответ не пришёл за {CALL_DEADLINE} с")
             line = raw.decode("utf-8") if isinstance(raw, bytes) else raw
             if line.startswith("data:"):
                 data_lines.append(line[5:].lstrip())
@@ -176,6 +189,7 @@ class McpClient:
                      init.get("protocolVersion"))
             self._notify("notifications/initialized")
             self._load_tools()
+            self._last_ok = self._clock()
 
     def _load_tools(self) -> None:
         tools, cursor = [], None
@@ -200,6 +214,7 @@ class McpClient:
         Повтор: для чтения (get_*) — при любой сетевой ошибке; для записи (create_*) — только если запрос точно
         не дошёл до сервера (сбой при подключении, ConnectTimeout, 404 истёкшей сессии). Иначе — McpUnknownOutcome."""
         with self._lock:
+            self._drop_if_idle()
             for attempt in (1, 2):
                 sent = False
                 try:
@@ -207,6 +222,7 @@ class McpClient:
                         self.connect()
                     sent = True
                     result = self._rpc("tools/call", {"name": name, "arguments": arguments})
+                    self._last_ok = self._clock()
                     break
                 except _NoAnswer as e:
                     self._http = None
@@ -226,6 +242,18 @@ class McpClient:
         if result.get("isError"):
             raise McpError(f"MCP {name} вернул ошибку: {_result_text(result)}")
         return _result_data(result)
+
+    def _drop_if_idle(self) -> None:
+        """Простой > IDLE_RECONNECT: старое соединение могло тихо умереть (NAT, балансировщик) —
+        закрываем сессию заранее, call_tool переподключится (initialize) до вызова, а не после зависания."""
+        if self._http is None or self._last_ok is None or self._clock() - self._last_ok <= IDLE_RECONNECT:
+            return
+        log.info("MCP: простой %d с — переподключаюсь до вызова", int(self._clock() - self._last_ok))
+        try:
+            self._http.close()
+        except Exception as e:  # noqa: BLE001 — закрытие мёртвого соединения не должно мешать вызову
+            log.debug("MCP: закрытие старой сессии: %s", e)
+        self._http = None
 
     def schema(self, tool: str) -> dict:
         if not self.tools:

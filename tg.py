@@ -1,5 +1,6 @@
 """Тонкая обёртка над Telegram Bot API (requests). Токен в логи не попадает."""
 import logging
+import time
 
 import requests
 
@@ -11,6 +12,8 @@ API = "https://api.telegram.org/bot{token}/{method}"
 ALLOWED_UPDATES = ["message", "callback_query"]
 
 _session = requests.Session()
+RETRY_DELAY = 2                     # сетевой сбой → один повтор через 2 с (кроме getUpdates)
+_sleep = time.sleep
 
 
 class TelegramError(Exception):
@@ -24,11 +27,19 @@ def _redact(text: str) -> str:
 def call(method: str, params: dict | None = None, http_timeout: float = 15):
     """Вызов метода API. Возвращает result или бросает TelegramError (без токена в тексте)."""
     url = API.format(token=config.TG_TOKEN, method=method)
-    try:
-        resp = _session.post(url, json=params or {}, timeout=http_timeout)
-        data = resp.json()
-    except (requests.RequestException, ValueError) as e:
-        raise TelegramError(f"{method}: {_redact(str(e))}") from None
+    attempts = 1 if method == "getUpdates" else 2      # getUpdates и так повторяет цикл опроса
+    for attempt in range(1, attempts + 1):
+        try:
+            resp = _session.post(url, json=params or {}, timeout=http_timeout)
+            data = resp.json()
+            break
+        except (requests.ConnectionError, requests.Timeout) as e:
+            if attempt == attempts:
+                raise TelegramError(f"{method}: {_redact(str(e))}") from None
+            log.warning("Telegram %s: сеть (%s) — повтор через %d с", method, type(e).__name__, RETRY_DELAY)
+            _sleep(RETRY_DELAY)
+        except (requests.RequestException, ValueError) as e:
+            raise TelegramError(f"{method}: {_redact(str(e))}") from None
     if not data.get("ok"):
         raise TelegramError(f"{method}: {data.get('error_code')} {data.get('description')}")
     return data["result"]

@@ -22,6 +22,13 @@ import payments  # noqa: E402
 import payments_ui  # noqa: E402
 import section  # noqa: E402
 import tg  # noqa: E402
+import config  # noqa: E402
+
+# Защита рабочей БД: если config импортировали раньше этого файла, DB_PATH уже указывает на kassandra.db,
+# а setup_demo меняет платежи всех секций. Падаем до первой записи.
+if Path(config.DB_PATH).resolve() == (config.BASE_DIR / "kassandra.db").resolve() or \
+        Path(config.DB_PATH).resolve().parent == config.BASE_DIR.resolve():
+    raise SystemExit(f"Тесты смотрят на рабочую БД ({config.DB_PATH}) — задайте DB_PATH до импорта модулей бота")
 
 COACH, A, B = 100, 101, 102
 _chat = [-1000]

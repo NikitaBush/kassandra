@@ -2,6 +2,7 @@
 
 Логика платежей — в payments.py; здесь только сообщения.
 """
+import json
 import logging
 import threading
 
@@ -41,10 +42,13 @@ def dispatch_bill(bill_id: int, coach_id: int, retry: bool = False) -> None:
         skip = agent.autopay_pending_members(bill_id)
         links, problems = payments.issue_bill(bill_id, coach_id, skip)
         if retry:
+            # Досылка: письма только тем, кому не дошло, и по ссылкам, созданным сейчас. Готовые ссылки —
+            # из БД (ensure_link возвращает существующий платёж), новых платежей на них не создаём.
             members = {m for m, link in links.items() if link.created}
+            letters, undelivered = send_to_parents(bill_id, members, parents=undelivered_parents(bill_id))
         else:
             members = {r["member_id"] for r in billing.bill_lines(bill_id)} - skip
-        letters, undelivered = send_to_parents(bill_id, members)
+            letters, undelivered = send_to_parents(bill_id, members)
         _ask_missing_phones(links)
         post_report(bill_id)
     except Exception as e:
@@ -59,8 +63,9 @@ def dispatch_bill(bill_id: int, coach_id: int, retry: bool = False) -> None:
     if undelivered:
         text += "\n\nНе смог написать в личку: " + ", ".join(undelivered)
     markup = None
-    if problems:
-        markup = {"inline_keyboard": [[{"text": "🔁 Создать недостающие ссылки", "callback_data": f"b:{bill_id}:retry"}]]}
+    if problems or undelivered:
+        label = "🔁 Дослать" if undelivered else "🔁 Создать недостающие ссылки"
+        markup = {"inline_keyboard": [[{"text": label, "callback_data": f"b:{bill_id}:retry"}]]}
     _dm(sec["owner_tg_id"], text, markup)
     if skip:
         pid, created = agent.propose(sec["id"], "autopay", {"bill_id": bill_id})
@@ -109,25 +114,40 @@ def parent_message(bill, rows: list, heading: str) -> tuple[str, dict | None, bo
     return "\n".join(lines), ({"inline_keyboard": buttons} if buttons else None), need_phone
 
 
-def send_to_parents(bill_id: int, members: set | None = None, heading: str | None = None) -> tuple[int, list]:
-    """Каждому родителю — одно сообщение про всех его детей. members — только эти дети (досылка)."""
+def _undelivered_key(bill_id: int) -> str:
+    return f"bill_undelivered:{bill_id}"
+
+
+def undelivered_parents(bill_id: int) -> set:
+    """tg_id родителей, которым письмо по счёту не дошло (для «Дослать»)."""
+    return set(json.loads(db.kv_get(_undelivered_key(bill_id), "[]")))
+
+
+def send_to_parents(bill_id: int, members: set | None = None, heading: str | None = None,
+                    parents: set | None = None) -> tuple[int, list]:
+    """Каждому родителю — одно сообщение про всех его детей. members — только эти дети (досылка);
+    parents — этим родителям письмо целиком (про всех их детей), даже если детей нет в members."""
     bill = billing.get_bill(bill_id)
     sec = _section(bill)
     by_parent: dict[int, list] = {}
     names: dict[int, str] = {}
     for r in payments.bill_status(bill_id):
-        if members is not None and r["member_id"] not in members:
-            continue
         for g in payments.guardians(r["member_id"]):
+            if members is not None and r["member_id"] not in members and g["tg_id"] not in (parents or ()):
+                continue
             by_parent.setdefault(g["tg_id"], []).append(r)
             names[g["tg_id"]] = g["name"] or str(g["tg_id"])
-    letters, undelivered = 0, []
+    letters, undelivered, failed, delivered = 0, [], set(), set()
     for tg_id, rows in by_parent.items():
         text, markup, _ = parent_message(bill, rows, heading or f"Счёт «{sec['title']}» за {_month(bill)}:")
         if _dm(tg_id, text, markup):
             letters += 1
+            delivered.add(tg_id)
         else:
             undelivered.append(names[tg_id])
+            failed.add(tg_id)
+    if failed or delivered:
+        db.kv_set(_undelivered_key(bill_id), json.dumps(sorted((undelivered_parents(bill_id) - delivered) | failed)))
     if letters:
         db.audit("bill_letters_sent", sec["id"], None, {"bill_id": bill_id, "letters": letters,
                                                          "undelivered": len(undelivered)})

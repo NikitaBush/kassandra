@@ -29,3 +29,4 @@ jobs:
       - run: python tests/test_fixes.py
       - run: python tests/test_report.py
       - run: python tests/test_invite.py
+      - run: python tests/test_network.py
