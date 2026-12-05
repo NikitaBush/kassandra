@@ -1,13 +1,15 @@
 """Команды бота. Здесь только разбор, проверка прав и ответ; логика — в section.py / onboarding.py."""
 import logging
 import re
+import threading
 
 import agent_ui
+import ask
 import billing
 import bills_ui
 import db
-import mcp_client
 import demo
+import mcp_client
 import onboarding
 import payments
 import section
@@ -206,6 +208,40 @@ def shop(message: dict, args: str) -> None:
         _reply(message, str(e))
         return
     _reply(message, f"Магазин {parts[0]} подключён, инструментов MCP: {n}")
+
+
+@command("ask")
+def ask_cmd(message: dict, args: str) -> None:
+    """/ask <вопрос> — агент смотрит платежи, возвраты и чеки в ЮKassa (только чтение), ответ тренеру в личку."""
+    sec = _coach_section(message, "ask", "Это команда тренера секции.")
+    if sec is None:
+        return
+    question = (args or "").strip()
+    if not question:
+        _reply(message, "Например: /ask кто не оплатил декабрь и были ли возвраты?")
+        return
+    coach = sec["owner_tg_id"]
+    try:
+        tg.send(coach, "Смотрю в ЮKassa…")
+    except tg.TelegramError:
+        _reply(message, f"Не могу написать вам в личку. Откройте https://t.me/{BOT_USERNAME}, "
+                        f"нажмите «Старт» и повторите /ask.")
+        return
+    if _is_group(message):
+        _reply(message, "Отвечу в личку.")
+
+    def work():
+        try:
+            answer = ask.ask(sec, question, message["from"]["id"])
+        except Exception:
+            log.exception("/ask")
+            answer = "Не получилось ответить — посмотрите лог бота."
+        try:
+            tg.send(coach, answer)
+        except tg.TelegramError as e:
+            log.warning("/ask: личка: %s", e)
+
+    threading.Thread(target=work, daemon=True, name="ask").start()
 
 
 @command("bill")
