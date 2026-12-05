@@ -5,7 +5,7 @@
 
 Повторный запуск обновляет секцию, дублей не создаёт. Печатает сводку и ссылки-приглашения.
 
---reset удаляет у секции пропуски, отмены, счета и платежи (с возвратами) и возвращает демо-настройки
+--reset удаляет у секции пропуски, отмены, счета, платежи (с возвратами), сборы и ожидающие вопросы бота и возвращает демо-настройки
 (500 ₽ за занятие, Пн/Ср/Пт 17:00, дни детей, правила пропусков). Детей, родителей и телефоны оставляет.
 После него декабрь чистый: Лёша 4 500 ₽ (с одним пропуском — 4 000 ₽), остальные по 6 500 ₽.
 """
@@ -54,6 +54,8 @@ def reset(chat_id: int, owner_tg_id: int) -> dict:
             "payments": db.run(f"DELETE FROM payments WHERE member_id IN ({members})", (sid,)),
             "absences": db.run(f"DELETE FROM absences WHERE member_id IN ({members})", (sid,)),
             "cancellations": db.run("DELETE FROM cancellations WHERE section_id = ?", (sid,)),
+            "proposals": db.run("DELETE FROM proposals WHERE section_id = ?", (sid,)),
+            "collections": db.run("DELETE FROM collections WHERE section_id = ?", (sid,)),
         }
         # Утверждённые счета заморожены триггером — для сброса демо сначала возвращаем их в черновик.
         db.run("UPDATE bills SET status = 'draft' WHERE section_id = ?", (sid,))

@@ -16,6 +16,8 @@ import commands
 import db
 import fmt
 import llm_parse
+import onboarding
+import payments_ui
 import section
 import tg
 
@@ -189,17 +191,13 @@ def _confirm_collection(result, sec, message, ctx) -> None:
 
 
 def _answer_bill(result, sec, message, ctx) -> None:
-    q = result.question
-    month = fmt.month_title(q["month"], ctx.today.year)
-    if q["topic"] == "paid":
-        text = f"Счёт за {month} ещё не выставлен — оплачивать пока нечего. Пришлю, когда тренер его подтвердит."
-    elif q["topic"] == "how_to_pay":
-        text = (f"Оплата — по личной ссылке ЮKassa (карта или СБП), номер карты не нужен. "
-                f"Ссылку пришлю сюда, когда тренер подтвердит счёт за {month}.")
-    else:
-        text = f"Счёт за {month} ещё не готов — пришлю сюда, как только тренер его подтвердит."
+    """Ответ лично: сумма с расшифровкой и кнопка «Оплатить» / статус оплаты — всё из БД, не из LLM."""
+    text, markup, need_phone = payments_ui.answer_bill(sec, ctx.sender_id, ctx.sender_children,
+                                                       result.question, ctx.today.year)
     try:
-        tg.send(ctx.sender_id, text)
+        tg.send(ctx.sender_id, text, markup=markup)
+        if need_phone:
+            tg.send(ctx.sender_id, onboarding.PHONE_TEXT, markup=onboarding.PHONE_KEYBOARD)
         tg.send(message["chat"]["id"], "Ответил в личку.", reply_to=message.get("message_id"))
     except tg.TelegramError:
         tg.send(message["chat"]["id"], f"Отвечу лично: откройте https://t.me/{commands.BOT_USERNAME}, "

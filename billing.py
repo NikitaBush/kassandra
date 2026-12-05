@@ -218,6 +218,26 @@ def _day(iso: str) -> str:
     return fmt.day_short(date.fromisoformat(iso))
 
 
+def line_text(r) -> str:
+    """Расшифровка строки счёта одной фразой (для тренера и родителя). r — строка bill_lines + name."""
+    b = json.loads(r["breakdown"] or "{}")
+    price = fmt.rub(r["price_kop"])
+    days_text = fmt.days_str(b.get("weekdays", []))
+    if b.get("mode") == "monthly":
+        text = f"{r['name']}: абонемент {price} ({r['sessions']} зан., {days_text})"
+    else:
+        text = f"{r['name']}: {r['sessions']} зан. ({days_text})"
+        if b.get("skips"):
+            text += " − пропуск " + ", ".join(
+                _day(s["day"]) + ("" if s["warned"] else " (засчитал тренер)") for s in b["skips"])
+        text += f" = {r['sessions'] - r['skips']} × {price}"
+    if b.get("cancellations"):
+        text += "; отменено: " + ", ".join(_day(d) for d in b["cancellations"])
+    if b.get("not_counted"):
+        text += "; не вычтено: " + ", ".join(f"{_day(n['day'])} — {n['why']}" for n in b["not_counted"])
+    return text
+
+
 def render(bill_id: int, problems: list | None = None) -> str:
     """HTML для Telegram: таблица в <pre> + расшифровка по каждому ребёнку."""
     bill = get_bill(bill_id)
@@ -238,24 +258,7 @@ def render(bill_id: int, problems: list | None = None) -> str:
         table.append(f"{r['name'][:name_w]:<{name_w}} {r['sessions']:>3} {r['skips']:>4} {a:>{amt_w}}")
     table.append(f"{'Итого':<{name_w + 9}} {total:>{amt_w}}")
 
-    details = []
-    for r in rows:
-        b = json.loads(r["breakdown"] or "{}")
-        price = fmt.rub(r["price_kop"])
-        days_text = fmt.days_str(b.get("weekdays", []))
-        if b.get("mode") == "monthly":
-            text = f"{r['name']}: абонемент {price} ({r['sessions']} зан., {days_text})"
-        else:
-            text = f"{r['name']}: {r['sessions']} зан. ({days_text})"
-            if b.get("skips"):
-                text += " − пропуск " + ", ".join(
-                    _day(s["day"]) + ("" if s["warned"] else " (засчитал тренер)") for s in b["skips"])
-            text += f" = {r['sessions'] - r['skips']} × {price}"
-        if b.get("cancellations"):
-            text += "; отменено: " + ", ".join(_day(d) for d in b["cancellations"])
-        if b.get("not_counted"):
-            text += "; не вычтено: " + ", ".join(f"{_day(n['day'])} — {n['why']}" for n in b["not_counted"])
-        details.append(esc(text))
+    details = [esc(line_text(r)) for r in rows]
 
     out = f"{head}\n<pre>{esc(chr(10).join(table))}</pre>\nРасшифровка:\n" + "\n".join(details)
     if problems:

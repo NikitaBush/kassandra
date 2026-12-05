@@ -1,15 +1,17 @@
 """Счёт в Telegram: /bill → таблица тренеру в личку → ✅ «Отправить родителям» / ✏️ «Пересчитать».
 
 Расчёт и правила — в billing.py; здесь только сообщения и кнопки.
-callback_data: 'b:<bill_id>:ok:<версия строк>' и 'b:<bill_id>:re'.
+callback_data: 'b:<bill_id>:ok:<версия строк>', 'b:<bill_id>:re', 'b:<bill_id>:retry' (дослать ссылки).
 """
 import logging
+import threading
 from datetime import date
 
 import billing
 import callbacks
 import db
 import fmt
+import payments_ui
 import tg
 
 log = logging.getLogger(__name__)
@@ -59,7 +61,17 @@ def on_bill_button(cq: dict, rest: str) -> None:
             _show(msg, bill_id)
         else:
             tg.answer_callback(cq["id"], "Счёт утверждён")
-            _show(msg, bill_id, "✅ Утверждён — строки заморожены. Ссылки на оплату родителям — следующим шагом.")
+            _show(msg, bill_id, "✅ Утверждён — строки заморожены. Создаю ссылки на оплату и пишу родителям…")
+            _in_background(payments_ui.dispatch_bill, bill_id, user_id)
+        return
+    if action == "retry":
+        bill = billing.get_bill(bill_id)
+        sec = db.one("SELECT owner_tg_id FROM sections WHERE id = ?", (bill["section_id"],))
+        if sec["owner_tg_id"] != user_id:
+            tg.answer_callback(cq["id"], "Только тренер секции", alert=True)
+            return
+        tg.answer_callback(cq["id"], "Досылаю")
+        _in_background(payments_ui.dispatch_bill, bill_id, user_id, True)
         return
     tg.answer_callback(cq["id"], "Кнопка устарела")
 
@@ -76,3 +88,8 @@ def _show(msg: dict, bill_id: int, footer: str = "") -> None:
                 return
             log.warning("edit счёта: %s", e)
     tg.send(msg.get("chat", {}).get("id"), text, html=True, markup=markup)
+
+
+def _in_background(fn, *args) -> None:
+    """MCP отвечает секундами — polling Telegram не ждёт."""
+    threading.Thread(target=fn, args=args, daemon=True, name=f"{fn.__name__}-{args[0]}").start()

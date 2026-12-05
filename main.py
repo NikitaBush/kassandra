@@ -13,6 +13,7 @@ import config
 import db
 import messages
 import onboarding
+import payments_ui
 import section
 import tg
 
@@ -71,6 +72,7 @@ def main() -> None:
     me = get_me_with_retry()
     commands.BOT_USERNAME = me.get("username", "")
     log.info("Бот @%s запущен, жду апдейты", commands.BOT_USERNAME)
+    payments_ui.start_poller()
     try:
         run()
     except KeyboardInterrupt:
