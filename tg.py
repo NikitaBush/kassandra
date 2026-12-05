@@ -57,6 +57,10 @@ def send(chat_id: int, text: str, reply_to: int | None = None, markup: dict | No
     return call("sendMessage", params)
 
 
+def typing(chat_id: int) -> None:
+    call("sendChatAction", {"chat_id": chat_id, "action": "typing"})
+
+
 def edit(chat_id: int, message_id: int, text: str, markup: dict | None = None, html: bool = False) -> dict:
     params = {"chat_id": chat_id, "message_id": message_id, "text": text}
     if markup:

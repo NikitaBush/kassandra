@@ -3,7 +3,21 @@ import re
 from decimal import Decimal, InvalidOperation
 
 WEEKDAYS = ["Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс"]
-WEEKDAYS_ACC = ["понедельника", "вторника", "среды", "четверга", "пятницы", "субботы", "воскресенья"]
+WEEKDAYS_ON = ["в понедельник", "во вторник", "в среду", "в четверг", "в пятницу", "в субботу", "в воскресенье"]
+MONTHS_SHORT = ["янв", "фев", "мар", "апр", "мая", "июн", "июл", "авг", "сен", "окт", "ноя", "дек"]
+MONTHS = ["январь", "февраль", "март", "апрель", "май", "июнь",
+          "июль", "август", "сентябрь", "октябрь", "ноябрь", "декабрь"]
+
+
+def day_short(d) -> str:
+    """date(2026, 12, 9) → 'Ср 9 дек'."""
+    return f"{WEEKDAYS[d.weekday()]} {d.day} {MONTHS_SHORT[d.month - 1]}"
+
+
+def month_title(month: str, current_year: int | None = None) -> str:
+    """'2026-12' → 'декабрь' (или 'январь 2027', если год не текущий)."""
+    y, m = int(month[:4]), int(month[5:7])
+    return MONTHS[m - 1] if y == current_year else f"{MONTHS[m - 1]} {y}"
 
 _DAY_ALIASES = {
     "пн": 0, "пон": 0, "понедельник": 0,
