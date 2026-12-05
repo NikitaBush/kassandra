@@ -1,0 +1,6 @@
+.env
+*.db
+*.db-wal
+*.db-shm
+yk_tools.json
+__pycache__/
